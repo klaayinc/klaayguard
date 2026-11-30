@@ -240,11 +240,34 @@ remove_bundles() {
   local app
   while IFS= read -r app; do
     stop_bundle_processes "$app"
-    # Forget the bundle in LaunchServices, so no URL scheme or "Open with"
-    # entry points at it.
-    [ "$DRY_RUN" -eq 0 ] && [ -z "$ROOT" ] && "$LSREGISTER" -u "$app" >/dev/null 2>&1
     remove_path "$app"
   done < <(installed_bundles)
+}
+
+# Forget every KlaayGuard bundle that LaunchServices still lists at a path
+# that no longer exists, so no URL scheme, "Open with" entry or Spotlight
+# result points at it. The database belongs to each user, so the script reads
+# and changes it as that user.
+remove_launchservices_records() {
+  local home user path
+  [ -n "$ROOT" ] && return 0
+  while IFS= read -r home; do
+    user="${home##*/}"
+    id -u "$user" >/dev/null 2>&1 || continue
+    while IFS= read -r path; do
+      [ -e "$path" ] && continue
+      if [ "$DRY_RUN" -eq 1 ]; then
+        log "would forget the LaunchServices record of $path for $user"
+      elif as_user "$user" "$LSREGISTER" -u "$path" >/dev/null 2>&1; then
+        log "forgot the LaunchServices record of $path for $user"
+      else
+        fail "could not forget the LaunchServices record of $path for $user"
+      fi
+    done < <(as_user "$user" "$LSREGISTER" -dump 2>/dev/null | /usr/bin/awk -v re="$BUNDLE_ID_RE" '
+      /^path:/ { sub(/^path:[ \t]*/, ""); sub(/ \(0x[0-9a-f]+\)$/, ""); path = $0 }
+      /^identifier:/ { id = $2; if (id ~ re && path != "") print path; path = "" }
+    ' | /usr/bin/sort -u)
+  done < <(user_homes)
 }
 
 remove_launchd_plists() {
@@ -385,6 +408,7 @@ main() {
   remove_user_files
   remove_temp_files
   remove_keychain_items
+  remove_launchservices_records
   forget_receipts
 
   if [ "$FAILED" -gt 0 ]; then
