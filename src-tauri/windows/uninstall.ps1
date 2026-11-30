@@ -31,7 +31,9 @@ function Remove-PathItem([string]$Path) {
 # Run an uninstaller and wait at most $TimeoutSeconds. A dialog nobody can
 # answer looks like a slow uninstall, so an unbounded wait never ends.
 function Invoke-Uninstaller([string]$Path, [string[]]$Arguments, [int]$TimeoutSeconds = 240) {
-    $p = Start-Process -FilePath $Path -ArgumentList $Arguments -PassThru
+    # One string, never an array: PowerShell 7 quotes an array element with a
+    # space, and NSIS reads _?= only when it is last and unquoted.
+    $p = Start-Process -FilePath $Path -ArgumentList ($Arguments -join ' ') -PassThru
     if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
         try { $p.Kill() } catch { }
         Fail "'$Path $($Arguments -join ' ')' did not finish in $TimeoutSeconds s"
@@ -54,7 +56,8 @@ function Get-KlaayGuardEntries {
         foreach ($key in Get-ChildItem $root -ErrorAction SilentlyContinue) {
             $p = Get-ItemProperty $key.PSPath -ErrorAction SilentlyContinue
             if (-not $p) { continue }
-            if ($p.Publisher -ieq 'Klaay' -and ($p.DisplayName -ieq 'KlaayGuard' -or $p.DisplayName -ieq 'klaay')) {
+            # KlaayGuard-Dev and KlaayGuard-Staging are the development and staging builds.
+            if ($p.Publisher -ieq 'Klaay' -and $p.DisplayName -match '^(?i)(KlaayGuard(-Dev|-Staging)?|klaay)$') {
                 $p
             }
         }
@@ -102,7 +105,7 @@ function Remove-Installs {
 function Stop-Agents {
     $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
         $_.Path -and (
-            $_.Path -match '\\KlaayGuard\.exe$' -or
+            $_.Path -match '\\KlaayGuard(-Dev|-Staging)?\.exe$' -or
             $_.Path -match '\\klaayguard-osqueryi[^\\]*\.exe$' -or
             ($_.Path -match '\\klaay\.exe$' -and $_.Path -match '\\(KlaayGuard|klaay)\\klaay\.exe$')
         )
@@ -134,7 +137,9 @@ function Remove-RunValues {
             if ($name -eq 'klaay' -and $key -notmatch 'StartupApproved' -and "$($props.$name)" -notmatch '\\(KlaayGuard|klaay)\\klaay\.exe') { continue }
             if ($DryRun) { Log "would remove the value $name in $key"; continue }
             Remove-ItemProperty -Path $key -Name $name -ErrorAction SilentlyContinue
-            Log "removed the value $name in $key"
+            # HKLM refuses a user without administrator rights; read it back.
+            if ($null -ne (Get-ItemProperty $key -ErrorAction SilentlyContinue).$name) { Fail "could not remove the value $name in $key" }
+            else { Log "removed the value $name in $key" }
         }
     }
 }
@@ -182,12 +187,13 @@ function Remove-Files {
     foreach ($dir in $script:InstallDirs) { $paths.Add($dir) }
     # v0.1.6 to v0.1.19 wrote the early log to the macOS path on every OS.
     if ($env:USERPROFILE) { $paths.Add((Join-Path $env:USERPROFILE 'Library\Logs\com.klaay.app')) }
+    $products = 'KlaayGuard', 'KlaayGuard-Dev', 'KlaayGuard-Staging'
     foreach ($root in @($env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)})) {
-        if ($root) { $paths.Add((Join-Path $root 'KlaayGuard')) }
+        if ($root) { foreach ($n in $products) { $paths.Add((Join-Path $root $n)) } }
     }
     foreach ($menu in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'),
                         [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'))) {
-        if ($menu) { $paths.Add((Join-Path $menu 'KlaayGuard.lnk')); $paths.Add((Join-Path $menu 'KlaayGuard')) }
+        if ($menu) { foreach ($n in $products) { $paths.Add((Join-Path $menu "$n.lnk")); $paths.Add((Join-Path $menu $n)) } }
     }
     if ($env:TEMP) {
         Get-ChildItem -LiteralPath $env:TEMP -Filter 'KlaayGuard*' -ErrorAction SilentlyContinue |

@@ -63,6 +63,7 @@ Set-ItemProperty -Path $runKey -Name 'KlaayGuard-Dev' -Value '"C:\Users\x\AppDat
 Set-ItemProperty -Path $runKey -Name 'Other' -Value '"C:\Other\other.exe"'
 $ours = @(
     (Join-Path $env:LOCALAPPDATA 'com.klaay.app.development'),
+    (Join-Path $env:LOCALAPPDATA 'KlaayGuard-Dev'),
     (Join-Path $env:APPDATA 'com.klaay.app'),
     (Join-Path $env:TEMP 'KlaayGuard-update.exe'),
     (Join-Path $env:USERPROFILE 'Library\Logs\com.klaay.app')
