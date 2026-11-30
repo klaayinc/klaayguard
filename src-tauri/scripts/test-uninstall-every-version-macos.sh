@@ -195,7 +195,10 @@ start_app() {
   local app
   for app in /Applications/*.app; do
     [ "$(defaults read "$app/Contents/Info" CFBundleIdentifier 2>/dev/null)" = com.klaay.app ] || continue
-    launchctl asuser "$USER_ID" sudo -u "$USER_NAME" open -g -a "$app" >> "$ASSETS/run.log" 2>&1
+    # v0.1.4 and v0.1.5 panic without VITE_API_BASE_URL. On a customer Mac
+    # the LaunchAgent of v0.1.2 and v0.1.3 sets it, and the update to those
+    # builds starts under it. Later builds ignore it.
+    launchctl asuser "$USER_ID" sudo -u "$USER_NAME" open -g --env VITE_API_BASE_URL=https://api.klaay.com -a "$app" >> "$ASSETS/run.log" 2>&1
   done
 }
 
