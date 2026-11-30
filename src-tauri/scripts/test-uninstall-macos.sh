@@ -91,7 +91,9 @@ make_job "$agents/com.klaay.klaayguard-dev.plist" com.klaay.klaayguard-dev /Appl
 # so the fixed label list alone must unload it.
 make_file "$mac/private/tmp/klaayguard.log"
 make_file "$mac/private/tmp/klaayguard-dev-launchd-error.log"
+make_file "$mac/private/tmp/com_klaay_app_si.sock"
 ours+=(
+  "$mac/private/tmp/com_klaay_app_si.sock"
   "$agents/com.klaay.klaayguard-dev.plist"
   "$mac/private/tmp/klaayguard.log"
   "$mac/private/tmp/klaayguard-dev-launchd-error.log"

@@ -114,10 +114,19 @@ remove_path() {
     log "would remove $path"
     return 0
   fi
-  if /bin/rm -rf "$path" && [ ! -e "$path" ]; then
+  /bin/rm -rf "$path" 2>/dev/null
+  # macOS privacy protection can refuse root in a user's Downloads folder,
+  # where the updates of v0.1.12 to v0.1.15 saved KlaayGuard-update.dmg. The
+  # owner may hold the permission that root lacks, so try again as the owner.
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    local owner
+    owner=$(/usr/bin/stat -f %Su "$path" 2>/dev/null)
+    [ -n "$owner" ] && [ "$owner" != root ] && as_user "$owner" /bin/rm -rf "$path" 2>/dev/null
+  fi
+  if [ ! -e "$path" ] && [ ! -L "$path" ]; then
     log "removed $path"
   else
-    fail "could not remove $path"
+    fail "could not remove $path. macOS refuses access to it: give the terminal Full Disk Access, or delete the file yourself"
   fi
 }
 
@@ -262,7 +271,10 @@ remove_launchservices_records() {
       [ -e "$path" ] && continue
       if [ "$DRY_RUN" -eq 1 ]; then
         log "would forget the LaunchServices record of $path for $user"
-      elif as_user "$user" "$LSREGISTER" -u "$path" >/dev/null 2>&1; then
+      elif as_user "$user" "$LSREGISTER" -u "$path" >/dev/null 2>&1 \
+        || ! as_user "$user" "$LSREGISTER" -dump 2>/dev/null | /usr/bin/grep -qF "path:                       $path ("; then
+        # lsregister -u can report an error for a record it has removed, or
+        # that went with the bundle. Judge by the database, not the exit code.
         log "forgot the LaunchServices record of $path for $user"
       else
         fail "could not forget the LaunchServices record of $path for $user"
@@ -314,6 +326,11 @@ remove_temp_files() {
   # /tmp/klaayguard.error.log) and of the klaayguard_reset branch's bin/dev
   # (/tmp/klaayguard-dev-launchd.log).
   for path in "$ROOT"/private/tmp/klaayguard*.log; do
+    remove_path "$path"
+  done
+  # The socket of tauri-plugin-single-instance in v0.1.6 to v0.1.12, named
+  # after the bundle identifier: /tmp/com_klaay_app_si.sock.
+  for path in "$ROOT"/private/tmp/com_klaay_app*_si.sock; do
     remove_path "$path"
   done
   for dir in "$ROOT"/private/var/folders/*/*/C "$ROOT"/private/var/folders/*/*/T; do
