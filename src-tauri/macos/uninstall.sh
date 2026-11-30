@@ -125,8 +125,10 @@ remove_path() {
   fi
   if [ ! -e "$path" ] && [ ! -L "$path" ]; then
     log "removed $path"
+  elif [[ "$path" == */Downloads/* ]]; then
+    fail "could not remove $path. macOS refuses access to Downloads: allow the terminal to access it, or delete the file yourself"
   else
-    fail "could not remove $path. macOS refuses access to it: give the terminal Full Disk Access, or delete the file yourself"
+    fail "could not remove $path"
   fi
 }
 
@@ -149,16 +151,26 @@ bundle_id() {
 
 # Every KlaayGuard bundle, one path per line: the shared and per-user
 # Applications folders, with the hidden copies the self-update leaves beside
-# the app (.KlaayGuard.app.old-<pid>, .KlaayGuard.app.update-<pid>).
+# the app (.KlaayGuard.app.old-<pid>, .KlaayGuard.app.update-<pid>), and any
+# bundle a launchd plist starts. v0.1.0 wrote the path of the binary that ran
+# it, so its bundle can sit anywhere, such as ~/Downloads.
 installed_bundles() {
   local dir entry id
-  for dir in "$ROOT/Applications" "$ROOT"/Users/*/Applications; do
-    [ -d "$dir" ] || continue
-    for entry in "$dir"/*.app "$dir"/.*.app.old-* "$dir"/.*.app.update-*; do
-      [ -d "$entry" ] || continue
-      id=$(bundle_id "$entry") || continue
-      [[ "$id" =~ $BUNDLE_ID_RE ]] && printf '%s\n' "$entry"
+  {
+    for dir in "$ROOT/Applications" "$ROOT"/Users/*/Applications; do
+      [ -d "$dir" ] || continue
+      for entry in "$dir"/*.app "$dir"/.*.app.old-* "$dir"/.*.app.update-*; do
+        [ -d "$entry" ] && printf '%s\n' "$entry"
+      done
     done
+    launchd_plists | while IFS= read -r entry; do
+      /usr/bin/sed -n 's#.*<string>\(/[^<]*\.app\)\(/Contents/MacOS/[^<]*\)\{0,1\}</string>.*#\1#p' "$entry"
+    done | while IFS= read -r entry; do
+      [ -d "$ROOT$entry" ] && printf '%s\n' "$ROOT$entry"
+    done
+  } | /usr/bin/sort -u | while IFS= read -r entry; do
+    id=$(bundle_id "$entry") || continue
+    [[ "$id" =~ $BUNDLE_ID_RE ]] && printf '%s\n' "$entry"
   done
 }
 
@@ -261,6 +273,22 @@ remove_bundles() {
 # A record is ours by its identifier, or by the last part of its path. The data
 # folders are named com.klaay.app, and LaunchServices records any folder whose
 # name ends in .app, with no identifier.
+launchservices_records() {
+  as_user "$1" "$LSREGISTER" -dump 2>/dev/null | RE="$BUNDLE_ID_RE" /usr/bin/awk '
+    BEGIN { re = ENVIRON["RE"] }
+    function ours_by_name(p,   base) {
+      base = tolower(p); sub(/.*\//, "", base)
+      return base ~ /^(com\.klaay\.app.*|klaayguard.*\.app|klaay\.app)$/
+    }
+    /^path:/ {
+      if (path != "" && ours_by_name(path)) print path
+      sub(/^path:[ \t]*/, ""); sub(/ \(0x[0-9a-f]+\)$/, ""); path = $0
+    }
+    /^identifier:/ { if ($2 ~ re && path != "") print path; path = "" }
+    END { if (path != "" && ours_by_name(path)) print path }
+  ' | /usr/bin/sort -u
+}
+
 remove_launchservices_records() {
   local home user path
   [ -n "$ROOT" ] && return 0
@@ -272,25 +300,14 @@ remove_launchservices_records() {
       if [ "$DRY_RUN" -eq 1 ]; then
         log "would forget the LaunchServices record of $path for $user"
       elif as_user "$user" "$LSREGISTER" -u "$path" >/dev/null 2>&1 \
-        || ! as_user "$user" "$LSREGISTER" -dump 2>/dev/null | /usr/bin/grep -qF "path:                       $path ("; then
+        || ! launchservices_records "$user" | /usr/bin/grep -qxF "$path"; then
         # lsregister -u can report an error for a record it has removed, or
         # that went with the bundle. Judge by the database, not the exit code.
         log "forgot the LaunchServices record of $path for $user"
       else
         fail "could not forget the LaunchServices record of $path for $user"
       fi
-    done < <(as_user "$user" "$LSREGISTER" -dump 2>/dev/null | /usr/bin/awk -v re="$BUNDLE_ID_RE" '
-      function ours_by_name(p,   base) {
-        base = tolower(p); sub(/.*\//, "", base)
-        return base ~ /^(com\.klaay\.app.*|klaayguard.*\.app|klaay\.app)$/
-      }
-      /^path:/ {
-        if (path != "" && ours_by_name(path)) print path
-        sub(/^path:[ \t]*/, ""); sub(/ \(0x[0-9a-f]+\)$/, ""); path = $0
-      }
-      /^identifier:/ { if ($2 ~ re && path != "") print path; path = "" }
-      END { if (path != "" && ours_by_name(path)) print path }
-    ' | /usr/bin/sort -u)
+    done < <(launchservices_records "$user")
   done < <(user_homes)
 }
 
@@ -344,14 +361,17 @@ remove_temp_files() {
   shopt -u nullglob
 }
 
-# Run a command as one user. A dry run by that same user needs no sudo.
+# Run a command as one user. A dry run by that same user needs no sudo. A dry
+# run without root skips every other user, so sudo never asks for a password.
 as_user() {
   local user="$1"
   shift
   if [ "$(/usr/bin/id -un)" = "$user" ]; then
     "$@"
-  else
+  elif [ "$(/usr/bin/id -u)" -eq 0 ]; then
     /usr/bin/sudo -u "$user" "$@"
+  else
+    return 1
   fi
 }
 

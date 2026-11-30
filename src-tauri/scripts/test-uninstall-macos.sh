@@ -83,7 +83,11 @@ make_job "$agents/com.klaay.klaayguard.plist" com.klaay.klaayguard /usr/bin/open
 # A plist that names the app only in its arguments.
 sed -i '' 's#</array>#<string>/Applications/KlaayGuard.app</string></array>#' "$agents/com.klaay.klaayguard.plist"
 make_job "$agents/com.klaay.klaayguard.plist.bak-20260907-140435" com.klaay.klaayguard /Applications/KlaayGuard.app
-make_job "$agents/KlaayGuard.plist" KlaayGuard /Applications/KlaayGuard.app/Contents/MacOS/KlaayGuard
+# v0.1.0 wrote the path of the binary that ran it, so its bundle can sit
+# outside the Applications folders.
+make_bundle "$mac/Users/alice/Downloads/KlaayGuard.app" com.klaay.app KlaayGuard
+ours+=("$mac/Users/alice/Downloads/KlaayGuard.app")
+make_job "$agents/KlaayGuard.plist" KlaayGuard /Users/alice/Downloads/KlaayGuard.app/Contents/MacOS/KlaayGuard
 make_job "$agents/KlaayGuard-Dev.plist" KlaayGuard-Dev /Applications/KlaayGuard-Dev.app/Contents/MacOS/KlaayGuard
 make_job "$mac/Library/LaunchAgents/com.klaay.klaayguard.keepalive.plist" com.klaay.klaayguard.keepalive /Applications/KlaayGuard.app
 make_job "$agents/com.klaay.klaayguard-dev.plist" com.klaay.klaayguard-dev /Applications/KlaayGuard-Dev.app/Contents/MacOS/KlaayGuard
@@ -195,11 +199,13 @@ gone() {
 
 agent="$mac/Applications/KlaayGuard.app/Contents/MacOS/KlaayGuard"
 backup="$mac/Applications/.KlaayGuard.app.old-4242/Contents/MacOS/KlaayGuard"
+downloaded="$mac/Users/alice/Downloads/KlaayGuard.app/Contents/MacOS/KlaayGuard"
 other="$mac/Applications/Other.app/Contents/MacOS/Other"
 "$agent" & agent_pid=$!
 "$backup" & backup_pid=$!
+"$downloaded" & downloaded_pid=$!
 "$other" & other_pid=$!
-for exe in "$agent" "$backup" "$other"; do
+for exe in "$agent" "$backup" "$downloaded" "$other"; do
   seen "$exe" || { echo "FAIL: the fake process $exe did not start"; exit 1; }
 done
 
@@ -239,6 +245,7 @@ for path in "${theirs[@]}"; do
 done
 gone "$agent_pid" || fail "the agent still runs from the deleted bundle"
 gone "$backup_pid" || fail "a process in the self-update copy still runs"
+gone "$downloaded_pid" || fail "the agent a launchd plist started from ~/Downloads still runs"
 alive "$other_pid" || fail "the uninstall stopped a process another app owns"
 for label in com.klaay.klaayguard KlaayGuard KlaayGuard-Dev KlaayGuard-Staging com.klaay.klaayguard-dev \
   com.klaay.klaayguard.keepalive com.klaay.klaayguard.watcher; do
