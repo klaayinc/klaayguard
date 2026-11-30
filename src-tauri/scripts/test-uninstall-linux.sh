@@ -84,6 +84,7 @@ ours=(
   "$home/.config/autostart/klaayguard.desktop"
   "$home/.config/autostart/KlaayGuard.desktop"
   "$home/.local/share/applications/appimagekit_0123-KlaayGuard.desktop"
+  "$home/.local/share/applications/klaayguard-handler.desktop"
   "$home/.local/share/com.klaay.app"
   "$home/.local/share/com.klaay.app.development"
   "$home/.cache/com.klaay.app"
@@ -106,6 +107,7 @@ printf '[Desktop Entry]\nExec=/usr/bin/KlaayGuard\n' > "$home/.config/autostart/
 printf '[Desktop Entry]\nExec=/usr/bin/KlaayGuard\n' > "$home/.config/autostart/KlaayGuard.desktop"
 printf '[Desktop Entry]\nExec=%s/Downloads/KlaayGuard_0.1.70.AppImage\n' "$home" > "$home/.local/share/applications/appimagekit_0123-KlaayGuard.desktop"
 printf '[Desktop Entry]\nExec=/usr/bin/other\n' > "$home/.config/autostart/other.desktop"
+printf '[Desktop Entry]\nExec=klaayguard %%U\nMimeType=x-scheme-handler/klaayguard;\n' > "$home/.local/share/applications/klaayguard-handler.desktop"
 printf '[Desktop Entry]\nExec=/usr/bin/KlaayGuard-Staging\n' > "$home/.config/autostart/KlaayGuard-Staging.desktop"
 mkdir -p "$home/Library/Logs/com.klaay.app"
 echo log > "$home/Library/Logs/com.klaay.app/KlaayGuard.log"
@@ -148,7 +150,14 @@ for p in "${ours[@]}"; do [ -e "$p" ] || fail "the dry run removed $p"; done
 [ -n "$(klaay_pids)" ] || fail "the dry run stopped the agent"
 
 echo "--> the uninstall removes every KlaayGuard trace"
-sh /w/uninstall.sh || fail "the uninstall exited $?"
+out=$(sh /w/uninstall.sh 2>&1) || fail "the uninstall exited $?"
+echo "$out"
+# The container runs no session bus, so the script cannot reach alice's
+# Secret Service and must say so.
+echo "$out" | grep -q '^NOTE the stored KlaayGuard sign-in of alice stays' \
+  || fail "the uninstall did not report the sign-in it could not reach"
+[ "$(stat -c %U "$home/.config/mimeapps.list")" = alice ] \
+  || fail "the uninstall left mimeapps.list owned by $(stat -c %U "$home/.config/mimeapps.list")"
 installed && fail "the package klaay-guard is still installed"
 for p in "${ours[@]}"; do [ -e "$p" ] && fail "$p survived the uninstall"; done
 for p in "${theirs[@]}"; do [ -e "$p" ] || fail "the uninstall removed $p, which is not KlaayGuard's"; done
