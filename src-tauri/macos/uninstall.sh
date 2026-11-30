@@ -248,6 +248,10 @@ remove_bundles() {
 # that no longer exists, so no URL scheme, "Open with" entry or Spotlight
 # result points at it. The database belongs to each user, so the script reads
 # and changes it as that user.
+#
+# A record is ours by its identifier, or by the last part of its path. The data
+# folders are named com.klaay.app, and LaunchServices records any folder whose
+# name ends in .app, with no identifier.
 remove_launchservices_records() {
   local home user path
   [ -n "$ROOT" ] && return 0
@@ -264,8 +268,16 @@ remove_launchservices_records() {
         fail "could not forget the LaunchServices record of $path for $user"
       fi
     done < <(as_user "$user" "$LSREGISTER" -dump 2>/dev/null | /usr/bin/awk -v re="$BUNDLE_ID_RE" '
-      /^path:/ { sub(/^path:[ \t]*/, ""); sub(/ \(0x[0-9a-f]+\)$/, ""); path = $0 }
-      /^identifier:/ { id = $2; if (id ~ re && path != "") print path; path = "" }
+      function ours_by_name(p,   base) {
+        base = tolower(p); sub(/.*\//, "", base)
+        return base ~ /^(com\.klaay\.app.*|klaayguard.*\.app|klaay\.app)$/
+      }
+      /^path:/ {
+        if (path != "" && ours_by_name(path)) print path
+        sub(/^path:[ \t]*/, ""); sub(/ \(0x[0-9a-f]+\)$/, ""); path = $0
+      }
+      /^identifier:/ { if ($2 ~ re && path != "") print path; path = "" }
+      END { if (path != "" && ours_by_name(path)) print path }
     ' | /usr/bin/sort -u)
   done < <(user_homes)
 }
@@ -369,6 +381,31 @@ remove_keychain_items() {
   done < <(user_homes)
 }
 
+# Delete our labels from launchd's per-user override file. `launchctl enable`
+# and the `disable` of older builds write a record there for each label, and
+# no launchctl command deletes one. launchd reads the file at start-up, so the
+# records it holds in memory stay until the next restart.
+remove_launchd_overrides() {
+  local home uid file label seen=" "
+  while IFS= read -r home; do
+    uid=$(home_uid "$home") || continue
+    case "$seen" in *" $uid "*) continue ;; esac
+    seen="$seen$uid "
+    file="$ROOT/private/var/db/com.apple.xpc.launchd/disabled.$uid.plist"
+    [ -f "$file" ] || continue
+    for label in "${LABELS[@]}"; do
+      /usr/libexec/PlistBuddy -c "Print :$label" "$file" >/dev/null 2>&1 || continue
+      if [ "$DRY_RUN" -eq 1 ]; then
+        log "would delete the launchd override record $label from $file"
+      elif /usr/libexec/PlistBuddy -c "Delete :$label" "$file" >/dev/null 2>&1; then
+        log "deleted the launchd override record $label from $file"
+      else
+        fail "could not delete the launchd override record $label from $file"
+      fi
+    done
+  done < <(user_homes)
+}
+
 forget_receipts() {
   local pkg
   [ -n "$ROOT" ] && return 0
@@ -409,6 +446,7 @@ main() {
   remove_temp_files
   remove_keychain_items
   remove_launchservices_records
+  remove_launchd_overrides
   forget_receipts
 
   if [ "$FAILED" -gt 0 ]; then

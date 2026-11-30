@@ -166,6 +166,19 @@ make_file "$lib/Logs/Other/other.log"
 make_file "$folders/com.other.app/x"
 make_job "$mac/Users/bob/Library/LaunchAgents/KlaayGuard.plist" KlaayGuard /opt/elsewhere/tool
 
+# launchd's override records for the user: two of ours, one of another app.
+overrides="$mac/private/var/db/com.apple.xpc.launchd/disabled.$(id -u).plist"
+mkdir -p "$(dirname "$overrides")"
+cat > "$overrides" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>com.klaay.klaayguard</key><false/>
+<key>KlaayGuard</key><true/>
+<key>com.other.agent</key><false/>
+</dict></plist>
+PLIST
+
 alive() { kill -0 "$1" 2>/dev/null; }
 seen() {
   local end=$((SECONDS + 2))
@@ -232,6 +245,12 @@ done
 grep -q '^bootout system/com.klaay.klaayguard.keepalive$' "$launchctl_log" \
   || fail "the uninstall did not unload the system job"
 grep -q 'com.other.agent' "$launchctl_log" && fail "the uninstall unloaded a job another app owns"
+for label in com.klaay.klaayguard KlaayGuard; do
+  /usr/libexec/PlistBuddy -c "Print :$label" "$overrides" >/dev/null 2>&1 \
+    && fail "the launchd override record $label survived"
+done
+/usr/libexec/PlistBuddy -c "Print :com.other.agent" "$overrides" >/dev/null 2>&1 \
+  || fail "the uninstall deleted the launchd override record of another app"
 # alice and bob share the test's uid, so each label unloads once for both.
 [ "$(grep -c '^bootout ' "$launchctl_log")" -eq "$(sort -u "$launchctl_log" | grep -c '^bootout ')" ] \
   || fail "the uninstall unloaded one label twice in one domain"
