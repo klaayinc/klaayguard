@@ -458,3 +458,13 @@ jobs:
           if (-not $msi) { throw "MSI missing; the earlier-install check needs it" }
           $v = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           ./.github/scripts/validate-windows-nsis.ps1 -Installer $exe.FullName -Version $v -Msi $msi.FullName
+
+      # Proves windows/uninstall.ps1 removes an NSIS and an .msi install side by
+      # side, the stored sign-in, the Run values and the data folders, and
+      # leaves what another app owns.
+      - name: Uninstall script removes every trace
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis -Filter *.exe | Select-Object -First 1
+          $msi = Get-ChildItem -Path src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi -Filter *.msi | Select-Object -First 1
+          ./src-tauri/scripts/test-uninstall-windows.ps1 -Installer $exe.FullName -Msi $msi.FullName
