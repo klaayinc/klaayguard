@@ -85,8 +85,9 @@ download() {
   # The paged list leaves out two releases tagged app-v*. Fetch them by tag.
   ~/.claude/scripts/for-seconds 60 gh api "repos/$REPO/releases/tags/app-v0.1.1" > "$dir/release-app-v0.1.1.json" || exit 1
   ~/.claude/scripts/for-seconds 60 gh api "repos/$REPO/releases/tags/app-v0.1.7" > "$dir/release-app-v0.1.7.json" || exit 1
+  # Flatten: gh can print one array per page, and each tag file holds one object.
   jq -s -r '
-    (.[0] + .[1:]) | map(select(.draft | not)) | sort_by(.published_at) | .[]
+    [.[] | if type == "array" then .[] else . end] | map(select(.draft | not)) | sort_by(.published_at) | .[]
     | .tag_name as $t
     | ([.assets[].name | select(test("(?i)(arm64|aarch64|universal).*production.*\\.pkg$"))] | first) as $pkg
     | ([.assets[].name | select(test("(?i)(arm64|aarch64).*production.*\\.dmg$"))] | first) as $arm
@@ -145,7 +146,7 @@ scan_traces() {
     plutil -p "/private/var/db/com.apple.xpc.launchd/disabled.$USER_ID.plist" 2>/dev/null \
       | grep -iE '"(com\.klaay\.klaayguard[^"]*|KlaayGuard[^"]*)"' | sed 's/^[[:space:]]*/launchd-file: /'
     # Keychain services of every build. klaay and klaay-cli are the CLI's.
-    launchctl asuser "$USER_ID" sudo -u "$USER_NAME" security dump-keychain "$HOME_DIR/Library/Keychains/login.keychain-db" 2>/dev/null \
+    as_user security dump-keychain "$HOME_DIR/Library/Keychains/login.keychain-db" 2>/dev/null \
       | sed -n 's/^ *"svce"<blob>="\(.*\)"$/\1/p' | grep -E '^com\.klaay\.klaayguard' | sort -u | sed 's/^/keychain: /'
     # Package receipts.
     pkgutil --pkgs 2>/dev/null | grep -iE 'klaay' | sed 's/^/receipt: /'
@@ -153,7 +154,7 @@ scan_traces() {
     sfltool dumpbtm 2>/dev/null | grep -iE '(identifier|url|executable path).*klaay' | sed 's/^[[:space:]]*/login-item: /'
     # LaunchServices records of a bundle that no longer exists. The database
     # belongs to the user, so read it as the user.
-    as_user "$LSREGISTER" -dump 2>/dev/null | sed -n 's/^path:[[:space:]]*\(.*[Kk]laay[^ ]*\.app\).*/\1/p' | sort -u \
+    as_user "$LSREGISTER" -dump 2>/dev/null | sed -n 's/^path:[[:space:]]*\(.*[Kk]laay[^/]*\.app\) (0x[0-9a-f]*)$/\1/p' | sort -u \
       | while IFS= read -r p; do [ -e "$p" ] || echo "launchservices: $p"; done
   } | sort -u
 }
@@ -178,13 +179,18 @@ install_file() {
       ;;
     dmg)
       mnt="$(mktemp -d /private/tmp/kg-dmg.XXXXXX)"
-      hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$file" >> "$ASSETS/run.log" 2>&1 || return 1
+      if ! hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$file" >> "$ASSETS/run.log" 2>&1; then
+        rmdir "$mnt" 2>/dev/null
+        return 1
+      fi
+      local copied=1
       app="$(find "$mnt" -maxdepth 1 -name '*.app' -print -quit)"
-      if [ -z "$app" ]; then hdiutil detach "$mnt" -force >/dev/null 2>&1; return 1; fi
       # A .dmg install is a copy by the user, so the user owns the bundle.
-      ditto "$app" "/Applications/${app##*/}" && chown -R "$USER_NAME" "/Applications/${app##*/}"
+      [ -n "$app" ] && ditto "$app" "/Applications/${app##*/}" \
+        && chown -R "$USER_NAME" "/Applications/${app##*/}" && copied=0
       hdiutil detach "$mnt" -force >/dev/null 2>&1
       rmdir "$mnt" 2>/dev/null
+      return "$copied"
       ;;
   esac
 }
