@@ -312,6 +312,19 @@ jobs:
       - name: Install, upgrade and remove through the repositories
         run: src-tauri/scripts/test-package-repo.sh
 
+  # Proves linux/uninstall.sh removes the package, the running agents, the
+  # login entries, the per-user data and the package repository on Debian and
+  # Fedora, and spares what another app owns.
+  uninstall-linux:
+    name: uninstall script (apt + rpm, containers)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Uninstall every trace
+        run: src-tauri/scripts/test-uninstall-linux.sh
+
   # Proves the postinstall restarts the agent it replaces. Without that
   # step a package upgrade leaves the old process running the old binary,
   # and Linux has no supervisor to notice until the next login. Root,
