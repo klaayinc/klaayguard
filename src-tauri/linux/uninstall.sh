@@ -46,7 +46,8 @@ remove_path() {
 }
 
 # Each user as "name:uid:home", one per line: every account with a home under
-# /home, and root.
+# /home, root, and every other person's account (uid 1000 or more, not
+# nobody), such as a home in /var/home on Fedora Silverblue.
 users() {
   if [ -n "$ROOT" ]; then
     for home in "$ROOT"/home/* "$ROOT"/root; do
@@ -55,8 +56,10 @@ users() {
     return 0
   fi
   getent passwd | while IFS=: read -r name _ uid _ _ home _; do
+    [ -d "$home" ] || continue
     case "$home" in
-      /home/* | /root) [ -d "$home" ] && echo "$name:$uid:$home" ;;
+      /home/* | /root) echo "$name:$uid:$home" ;;
+      *) [ "$uid" -ge 1000 ] 2>/dev/null && [ "$uid" -ne 65534 ] && echo "$name:$uid:$home" ;;
     esac
   done
 }
@@ -136,7 +139,8 @@ stop_agents() {
 
 # Whether a .desktop file starts KlaayGuard. The file name alone is not proof.
 starts_klaayguard() {
-  grep -qE '^Exec=.*(KlaayGuard|/klaay( |$)|klaay\.AppImage)' "$1" 2>/dev/null
+  # Without case: v0.1.6 wrote "Exec=klaayguard %U".
+  grep -qiE '^Exec=.*(klaayguard|/klaay( |$)|klaay\.appimage)' "$1" 2>/dev/null
 }
 
 remove_user_files() {
@@ -145,6 +149,12 @@ remove_user_files() {
   user_list=$(users)
   while IFS=: read -r name uid home; do
     [ -n "$home" ] || continue
+    # Whether this user ran KlaayGuard, so a sign-in the script cannot reach is
+    # worth a note.
+    had_klaayguard=0
+    for dir in "$home"/.local/share/com.klaay.app* "$home"/.config/autostart/klaayguard.desktop; do
+      [ -e "$dir" ] && had_klaayguard=1
+    done
     # The login entries: klaayguard.desktop from the agent, and the
     # <product name>.desktop entries tauri-plugin-autostart wrote for
     # development builds (KlaayGuard-Dev, KlaayGuard-Staging). Any entry whose
@@ -162,6 +172,7 @@ remove_user_files() {
       grep -q '^x-scheme-handler/klaayguard=' "$list" 2>/dev/null || continue
       if [ "$DRY_RUN" -eq 1 ]; then
         log "would remove the klaayguard:// handler from $list"
+      # GNU sed -i keeps the file's owner when root runs it.
       elif sed -i '/^x-scheme-handler\/klaayguard=/d' "$list"; then
         log "removed the klaayguard:// handler from $list"
       else
@@ -183,7 +194,7 @@ remove_user_files() {
       "$home"/Downloads/klaay*.AppImage "$home"/.local/bin/klaay*.AppImage; do
       remove_path "$img"
     done
-    remove_keyring_items "$name" "$uid"
+    remove_keyring_items "$name" "$uid" "$had_klaayguard"
   done <<EOF
 $user_list
 EOF
@@ -195,10 +206,12 @@ EOF
 remove_keyring_items() {
   name="$1"
   uid="$2"
+  had_klaayguard="$3"
   [ -n "$ROOT" ] && return 0
-  command -v secret-tool >/dev/null 2>&1 || return 0
   bus="/run/user/$uid/bus"
-  if [ ! -S "$bus" ]; then
+  if ! command -v secret-tool >/dev/null 2>&1 || [ ! -S "$bus" ]; then
+    [ "$had_klaayguard" = 1 ] \
+      && log "NOTE the stored KlaayGuard sign-in of $name stays until this script runs again while $name is logged in"
     return 0
   fi
   services=$(
