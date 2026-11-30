@@ -63,6 +63,8 @@ is_excluded() {
     "$ASSETS"* | /private/tmp/claude-* | */Library/Application\ Support/klaay | */Library/Application\ Support/klaay/*) return 0 ;;
     */Library/CloudStorage/* | */Library/Caches/claude-cli-nodejs* | */code/*) return 0 ;;
     */Library/Application\ Support/Claude/*) return 0 ;;
+    # Tailscale names its files after the user's e-mail address.
+    /Library/Tailscale/*) return 0 ;;
   esac
   return 1
 }
@@ -120,6 +122,9 @@ scan_traces() {
     # file the self-update writes is ours; the user's own downloads are not.
     find /Applications "$HOME_DIR/Applications" -mindepth 1 -maxdepth 1 -iname '*klaay*' 2>/dev/null | sed 's/^/file: /'
     find "$HOME_DIR/Downloads" -mindepth 1 -maxdepth 1 -iname 'KlaayGuard-update*' 2>/dev/null | sed 's/^/file: /'
+    # macOS can refuse to list Downloads to root, and the find above then
+    # sees nothing. A check of the exact path still works.
+    [ -e "$HOME_DIR/Downloads/KlaayGuard-update.dmg" ] && echo "file: $HOME_DIR/Downloads/KlaayGuard-update.dmg"
     for root in "$HOME_DIR/Library" /Library /private/var/db/receipts /private/var/folders /private/tmp; do
       [ -d "$root" ] || continue
       find "$root" -maxdepth 5 \
@@ -136,6 +141,9 @@ scan_traces() {
     # launchd jobs, loaded or with an override record.
     launchctl print "gui/$USER_ID" 2>/dev/null | grep -iE 'klaay' | grep -v -iE 'klaay\.reviewfake' | sed 's/^[[:space:]]*/launchd-gui: /'
     launchctl print system 2>/dev/null | grep -iE 'klaay' | sed 's/^[[:space:]]*/launchd-system: /'
+    # The override records on disk, which outlive a restart.
+    plutil -p "/private/var/db/com.apple.xpc.launchd/disabled.$USER_ID.plist" 2>/dev/null \
+      | grep -iE '"(com\.klaay\.klaayguard[^"]*|KlaayGuard[^"]*)"' | sed 's/^[[:space:]]*/launchd-file: /'
     # Keychain services of every build. klaay and klaay-cli are the CLI's.
     launchctl asuser "$USER_ID" sudo -u "$USER_NAME" security dump-keychain "$HOME_DIR/Library/Keychains/login.keychain-db" 2>/dev/null \
       | sed -n 's/^ *"svce"<blob>="\(.*\)"$/\1/p' | grep -E '^com\.klaay\.klaayguard' | sort -u | sed 's/^/keychain: /'

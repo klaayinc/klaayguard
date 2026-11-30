@@ -414,10 +414,16 @@ remove_launchd_overrides() {
       /usr/libexec/PlistBuddy -c "Print :$label" "$file" >/dev/null 2>&1 || continue
       if [ "$DRY_RUN" -eq 1 ]; then
         log "would delete the launchd override record $label from $file"
-      elif /usr/libexec/PlistBuddy -c "Delete :$label" "$file" >/dev/null 2>&1; then
-        log "deleted the launchd override record $label from $file"
+        continue
+      fi
+      /usr/libexec/PlistBuddy -c "Delete :$label" "$file" >/dev/null 2>&1
+      # PlistBuddy exits 0 when macOS refuses the write, so read the file back.
+      if /usr/libexec/PlistBuddy -c "Print :$label" "$file" >/dev/null 2>&1; then
+        # Not a failure: the record starts nothing once the job file is gone,
+        # and no supported tool removes it.
+        log "NOTE macOS kept the launchd override record $label in $file; it starts nothing without the job file"
       else
-        fail "could not delete the launchd override record $label from $file"
+        log "deleted the launchd override record $label from $file"
       fi
     done
   done < <(user_homes)
