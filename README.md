@@ -385,6 +385,10 @@ On macOS, two records can stay after the uninstall. Neither starts anything:
 - The "Allow in the Background" list keeps the `com.klaay.klaayguard` entry
   for some minutes after the job file goes. macOS then removes it by itself.
 
+`src-tauri/scripts/test-uninstall-every-version-macos.sh` installs, starts and
+uninstalls every released version on a real Mac and checks for traces after
+each one. It changes the Mac it runs on.
+
 The scripts do not remove a system-wide osquery. Development builds before
 commit `7085db2` installed one: the osquery `.pkg` on macOS, Chocolatey on
 Windows, and the osquery apt or rpm repository on Linux. No release tag
