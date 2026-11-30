@@ -140,6 +140,12 @@ jobs:
         working-directory: src-tauri
         run: bash scripts/test-preinstall-removes-old-versions.sh
 
+      # Proves macos/uninstall.sh removes every bundle, login job and file any
+      # build wrote, the self-update copies included, and spares other apps.
+      - name: uninstall script removes every trace
+        working-directory: src-tauri
+        run: bash scripts/test-uninstall-macos.sh
+
       # Proves the .pkg pins its payload to /Applications. Left unwired, this
       # test existed while the installer shipped a relocatable bundle, so a Mac
       # holding another com.klaay.app copy took the app instead.
