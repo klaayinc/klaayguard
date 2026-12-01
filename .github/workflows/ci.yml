@@ -146,6 +146,12 @@ jobs:
         working-directory: src-tauri
         run: bash scripts/test-uninstall-macos.sh
 
+      # Proves each release attaches the three uninstall scripts under the
+      # fixed names the Employee Hub links.
+      - name: release attaches the uninstall scripts
+        working-directory: src-tauri
+        run: bash scripts/test-stage-uninstall-assets.sh
+
       # Proves the .pkg pins its payload to /Applications. Left unwired, this
       # test existed while the installer shipped a relocatable bundle, so a Mac
       # holding another com.klaay.app copy took the app instead.

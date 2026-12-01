@@ -346,6 +346,13 @@ every install, login job and file that any released or development build
 wrote, and the stored sign-in and device identity. Add `--dry-run`
 (`-DryRun` on Windows) to list what the script removes without removing it.
 
+Each release attaches the scripts as `KlaayGuard_uninstall_macOS.sh`,
+`KlaayGuard_uninstall_Linux.sh` and `KlaayGuard_uninstall_Windows.ps1`.
+`https://github.com/klaayinc/klaayguard/releases/latest/download/<name>`
+serves the newest one, and the Employee Hub links there. A download has no
+execute bit, so run it through its interpreter as below, with the downloaded
+file in place of the path.
+
 - **macOS.** Run `sudo bash src-tauri/macos/uninstall.sh` in Terminal. It
   covers every user on the Mac. A logged-out user's keychain is locked, so the
   script reports their keychain items; run it again while that user is logged
