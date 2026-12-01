@@ -82,7 +82,14 @@ function Remove-Installs {
         }
         $dir = $entry.InstallLocation
         if (-not $dir -and $entry.UninstallString) { $dir = Split-Path ($entry.UninstallString -replace '"', '') }
-        if ($dir) { $dir = $dir -replace '"', ''; $script:InstallDirs.Add($dir) }
+        if ($dir) {
+            $dir = $dir -replace '"', ''
+            # The sweep deletes the folder with everything in it, so it takes only
+            # a folder named for the product. A custom install folder such as
+            # D:\Tools, or %LOCALAPPDATA%\klaay (the pre-rename install folder,
+            # which the klaay CLI also writes to), is left to the uninstaller.
+            if ((Split-Path -Leaf $dir) -match '^(?i)KlaayGuard(-Dev|-Staging)?$') { $script:InstallDirs.Add($dir) }
+        }
         $uninstaller = if ($dir) { Join-Path $dir 'uninstall.exe' } else { $null }
         if ($uninstaller -and (Test-Path -LiteralPath $uninstaller)) {
             if ($DryRun) { Log "would run $uninstaller /S"; continue }
@@ -126,6 +133,12 @@ function Remove-RunValues {
         'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run',
         'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'
     )
+    $klaayRun = '\\(KlaayGuard|klaay)\\klaay\.exe'
+    # The StartupApproved value holds flags, not a command, so its owner is the
+    # Run value beside it. Read that value before the loop removes it. With no
+    # Run value, the flag starts nothing, and the uninstall removes it.
+    $runKlaay = (Get-ItemProperty $keys[0] -ErrorAction SilentlyContinue).klaay
+    $approvedKlaayIsOurs = ($null -eq $runKlaay) -or ("$runKlaay" -match $klaayRun)
     foreach ($key in $keys) {
         if (-not (Test-Path $key)) { continue }
         $props = Get-ItemProperty $key -ErrorAction SilentlyContinue
@@ -134,7 +147,10 @@ function Remove-RunValues {
         foreach ($name in 'KlaayGuard', 'KlaayGuard-Dev', 'KlaayGuard-Staging', 'klaay') {
             if ($null -eq $props.$name) { continue }
             # "klaay" is ours only when it starts a KlaayGuard or klaay install.
-            if ($name -eq 'klaay' -and $key -notmatch 'StartupApproved' -and "$($props.$name)" -notmatch '\\(KlaayGuard|klaay)\\klaay\.exe') { continue }
+            if ($name -eq 'klaay') {
+                if ($key -match 'StartupApproved') { if (-not $approvedKlaayIsOurs) { continue } }
+                elseif ("$($props.$name)" -notmatch $klaayRun) { continue }
+            }
             if ($DryRun) { Log "would remove the value $name in $key"; continue }
             Remove-ItemProperty -Path $key -Name $name -ErrorAction SilentlyContinue
             # HKLM refuses a user without administrator rights; read it back.
