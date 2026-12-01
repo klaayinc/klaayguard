@@ -76,6 +76,16 @@ foreach ($p in $ours + $theirs) {
     New-Item -ItemType Directory -Force -Path (Split-Path $p) | Out-Null
     if ($p -match '\.(exe|txt|json)$') { Set-Content -Path $p -Value x } else { New-Item -ItemType Directory -Force -Path $p | Out-Null }
 }
+# An install in a folder the user chose, which holds the user's own files.
+$customDir = Join-Path $env:LOCALAPPDATA 'Tools'
+$customFile = Join-Path $customDir 'notes.txt'
+New-Item -ItemType Directory -Force -Path $customDir | Out-Null
+Set-Content -Path $customFile -Value x
+$customKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\KlaayGuard-custom-folder'
+New-Item -Path $customKey -Force | Out-Null
+Set-ItemProperty -Path $customKey -Name DisplayName -Value 'KlaayGuard'
+Set-ItemProperty -Path $customKey -Name Publisher -Value 'Klaay'
+Set-ItemProperty -Path $customKey -Name InstallLocation -Value $customDir
 
 # --- Dry run --------------------------------------------------------------
 Write-Host '==> a dry run lists everything and removes nothing'
@@ -105,6 +115,7 @@ foreach ($n in 'KlaayGuard', 'KlaayGuard-Dev', 'klaay') { if ($null -ne $run.$n)
 if ($null -eq $run.Other) { Fail 'the uninstall removed the Run value Other' }
 foreach ($p in $ours) { if (Test-Path $p) { Fail "$p survived" } }
 foreach ($p in $theirs) { if (-not (Test-Path $p)) { Fail "the uninstall removed $p, which is not KlaayGuard's" } }
+if (Test-Path $customFile) { Pass 'a custom install folder keeps the user files' } else { Fail "the uninstall deleted $customFile in the custom install folder" }
 foreach ($p in (Join-Path $env:LOCALAPPDATA 'KlaayGuard'), (Join-Path $env:LOCALAPPDATA 'com.klaay.app')) {
     if (Test-Path $p) { Fail "$p survived" }
 }
@@ -115,6 +126,21 @@ $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $Uninstall | Out-St
 if ($LASTEXITCODE -ne 0) { Fail "the second run exited $LASTEXITCODE`n$out" }
 if ($out -match '(?m)^(removed|ran|uninstalled|deleted|stopped) ') { Fail "the second run changed something:`n$out" }
 
+# --- A "klaay" login value of another program ---------------------------------
+Write-Host '==> the uninstall keeps a klaay login value that starts another program'
+$approvedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+New-Item -Path $approvedKey -Force -ErrorAction SilentlyContinue | Out-Null
+Set-ItemProperty -Path $runKey -Name 'klaay' -Value '"C:\Tools\klaay.exe"'
+Set-ItemProperty -Path $approvedKey -Name 'klaay' -Type Binary -Value ([byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+& powershell -NoProfile -ExecutionPolicy Bypass -File $Uninstall | Out-Null
+if ($LASTEXITCODE -ne 0) { Fail "the run with another klaay value exited $LASTEXITCODE" }
+if ($null -eq (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).klaay) { Fail 'the uninstall removed the Run value klaay of another program' }
+if ($null -eq (Get-ItemProperty $approvedKey -ErrorAction SilentlyContinue).klaay) { Fail 'the uninstall removed the StartupApproved value klaay of another program' }
+else { Pass 'the klaay values of another program stay' }
+Remove-ItemProperty -Path $runKey -Name 'klaay' -ErrorAction SilentlyContinue
+Remove-ItemProperty -Path $approvedKey -Name 'klaay' -ErrorAction SilentlyContinue
+
+Remove-Item -LiteralPath $customDir -Recurse -Force -ErrorAction SilentlyContinue
 cmdkey /delete:other.service.target | Out-Null
 Remove-ItemProperty -Path $runKey -Name 'Other' -ErrorAction SilentlyContinue
 
