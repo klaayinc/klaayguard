@@ -18,7 +18,8 @@
 #   1. lists the folders where an app can leave a file,
 #   2. installs the file (Installer for a .pkg, a copy to /Applications for a .dmg),
 #   3. starts the app as the user and lets it run for RUN_SECONDS,
-#   4. checks that the install left traces, so the check can find its target,
+#   4. checks that the agent ran and the install left traces, so the check can
+#      find its target,
 #   5. runs macos/uninstall.sh,
 #   6. checks for traces again, and for files that are new since step 1.
 #
@@ -73,18 +74,25 @@ log() { echo "$1" | tee -a "$ASSETS/run.log"; }
 
 # --- download ---------------------------------------------------------------
 
+# Run a command with a limit in seconds, and exit 124 when it passes. macOS has
+# no timeout(1).
+bounded() {
+  perl -e 'my $limit = shift; defined(my $pid = fork) or exit 1;
+    if (!$pid) { exec @ARGV; exit 127 }
+    $SIG{ALRM} = sub { kill "KILL", $pid }; alarm $limit; waitpid $pid, 0;
+    exit($? & 127 ? 124 : $? >> 8)' "$@"
+}
+
 download() {
   local dir="$1" tag file
-  # Each download gets a hard limit of 600 seconds through the for-seconds
-  # helper in ~/.claude/scripts, and the whole loop two hours.
-  [ -x ~/.claude/scripts/for-seconds ] || { echo "ERROR ~/.claude/scripts/for-seconds is missing"; exit 1; }
-  local end=$((SECONDS + 7200))
+  # Each download gets a hard limit of 600 seconds, and the whole loop two hours.
+  local end=$((SECONDS + 7200)) limit="${DOWNLOAD_LIMIT_SECONDS:-600}"
   mkdir -p "$dir"
   : > "$dir/manifest.tsv"
-  ~/.claude/scripts/for-seconds 120 gh api --paginate "repos/$REPO/releases" > "$dir/releases.json" || exit 1
+  bounded 120 gh api --paginate "repos/$REPO/releases" > "$dir/releases.json" || exit 1
   # The paged list leaves out two releases tagged app-v*. Fetch them by tag.
-  ~/.claude/scripts/for-seconds 60 gh api "repos/$REPO/releases/tags/app-v0.1.1" > "$dir/release-app-v0.1.1.json" || exit 1
-  ~/.claude/scripts/for-seconds 60 gh api "repos/$REPO/releases/tags/app-v0.1.7" > "$dir/release-app-v0.1.7.json" || exit 1
+  bounded 60 gh api "repos/$REPO/releases/tags/app-v0.1.1" > "$dir/release-app-v0.1.1.json" || exit 1
+  bounded 60 gh api "repos/$REPO/releases/tags/app-v0.1.7" > "$dir/release-app-v0.1.7.json" || exit 1
   # Flatten: gh can print one array per page, and each tag file holds one object.
   jq -s -r '
     [.[] | if type == "array" then .[] else . end] | map(select(.draft | not)) | sort_by(.published_at) | .[]
@@ -99,8 +107,9 @@ download() {
     [ -s "$dir/$file" ] && continue
     [ "$SECONDS" -ge "$end" ] && { echo "ERROR the downloads passed their two-hour deadline at $file"; exit 1; }
     echo "downloading $tag $file"
-    ~/.claude/scripts/for-seconds 600 gh release download "$tag" -R "$REPO" -p "$file" -D "$dir" --clobber \
-      || { echo "ERROR could not download $file from $tag"; exit 1; }
+    # A stopped download leaves part of the file, which the next run would keep.
+    bounded "$limit" gh release download "$tag" -R "$REPO" -p "$file" -D "$dir" --clobber \
+      || { rm -f "$dir/$file"; echo "ERROR could not download $file from $tag"; exit 1; }
   done < "$dir/manifest.tsv"
   echo "downloaded $(wc -l < "$dir/manifest.tsv" | tr -d ' ') files to $dir"
 }
@@ -256,7 +265,7 @@ run_all() {
     # A new entry without a KlaayGuard name can come from another app in the
     # same minute, so it is listed for review, not counted as a failure.
     sed 's/^/  new entry (review): /' "$ASSETS/cycle-$n.new" | tee -a "$ASSETS/run.log"
-    if [ "$leftovers" -gt 0 ] || [ "$status" -ne 0 ] || [ "$installed" = no ] || [ "$traces" -eq 0 ]; then
+    if [ "$leftovers" -gt 0 ] || [ "$status" -ne 0 ] || [ "$installed" = no ] || [ "$ran" = no ] || [ "$traces" -eq 0 ]; then
       failed=$((failed + 1))
       sed 's/^/  leftover: /' "$ASSETS/cycle-$n.leftovers" | tee -a "$ASSETS/run.log"
       # Report each leftover once, at the first version that leaves it.
