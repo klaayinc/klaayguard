@@ -140,6 +140,25 @@ else { Pass 'the klaay values of another program stay' }
 Remove-ItemProperty -Path $runKey -Name 'klaay' -ErrorAction SilentlyContinue
 Remove-ItemProperty -Path $approvedKey -Name 'klaay' -ErrorAction SilentlyContinue
 
+# --- An uninstaller that fails ----------------------------------------------
+Write-Host '==> an install whose uninstaller fails stays listed for a later run'
+$brokenDir = Join-Path $env:LOCALAPPDATA 'Broken'
+$brokenExe = Join-Path $brokenDir 'uninstall.exe'
+New-Item -ItemType Directory -Force -Path $brokenDir | Out-Null
+# whoami.exe refuses the uninstaller arguments and exits non-zero.
+Copy-Item "$env:SystemRoot\System32\whoami.exe" $brokenExe
+$brokenKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\KlaayGuard-broken'
+New-Item -Path $brokenKey -Force | Out-Null
+Set-ItemProperty -Path $brokenKey -Name DisplayName -Value 'KlaayGuard'
+Set-ItemProperty -Path $brokenKey -Name Publisher -Value 'Klaay'
+Set-ItemProperty -Path $brokenKey -Name InstallLocation -Value $brokenDir
+& powershell -NoProfile -ExecutionPolicy Bypass -File $Uninstall | Out-Host
+if ($LASTEXITCODE -eq 0) { Fail 'the uninstall succeeded although an uninstaller failed' }
+if (-not (Test-Path $brokenExe)) { Fail 'the uninstall deleted the uninstaller that failed' }
+if (Test-Path $brokenKey) { Pass 'the failed install stays listed' } else { Fail 'the uninstall removed the entry of the failed install' }
+Remove-Item -LiteralPath $brokenKey -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $brokenDir -Recurse -Force -ErrorAction SilentlyContinue
+
 Remove-Item -LiteralPath $customDir -Recurse -Force -ErrorAction SilentlyContinue
 cmdkey /delete:other.service.target | Out-Null
 Remove-ItemProperty -Path $runKey -Name 'Other' -ErrorAction SilentlyContinue
