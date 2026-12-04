@@ -42,7 +42,9 @@ if command -v apt-get >/dev/null; then
   chmod 755 "$pkg/DEBIAN/postrm"
   dpkg-deb --build "$pkg" /tmp/klaay-guard.deb >/dev/null
   dpkg -i /tmp/klaay-guard.deb >/dev/null
-  installed() { dpkg-query -W -f='${Status}' klaay-guard 2>/dev/null | grep -qE ' (installed|config-files)$'; }
+  # An upgrade that stopped half way leaves the package unpacked.
+  dpkg --unpack /tmp/klaay-guard.deb >/dev/null
+  installed() { dpkg-query -W -f='${Status}' klaay-guard 2>/dev/null | grep -qvE ' not-installed$'; }
   mkdir -p /etc/apt/sources.list.d /usr/share/keyrings
   echo "deb [signed-by=/usr/share/keyrings/klaay.gpg] https://pkg.klaay.com/apt stable main" > /etc/apt/sources.list.d/klaay.list
   echo key > /usr/share/keyrings/klaay.gpg
@@ -92,6 +94,7 @@ ours=(
   "$home/.config/autostart/KlaayGuard-Staging.desktop"
   "$home/Library/Logs/com.klaay.app"
   "/usr/share/klaay-guard"
+  "/home/directory-user/.local/share/com.klaay.app"
 )
 theirs=(
   "$home/.config/autostart/other.desktop"
@@ -121,6 +124,10 @@ echo x > "$home/Downloads/KlaayGuard_0.1.70_Linux_x86_64_production.AppImage"
 echo x > "$home/.local/share/klaay/cache.json"
 touch /etc/klaay/no-repo
 chown -R alice: "$home"
+# A directory-service user: a home under /home that getent passwd does not list.
+mkdir -p /home/directory-user/.local/share/com.klaay.app
+echo log > /home/directory-user/.local/share/com.klaay.app/KlaayGuard.log
+chown -R 54321:54321 /home/directory-user
 
 # The package agent, and an AppImage agent from its own mount folder.
 runuser -u alice -- /usr/bin/KlaayGuard infinity &
