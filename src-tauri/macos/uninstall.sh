@@ -101,6 +101,10 @@ TEMP_NAMES=(
   'KlaayGuard-update*'
   'KlaayGuard-pkg-*'
   'klaayguard-open*'
+  # The folders macOS makes for the app's WebKit processes.
+  'com.apple.WebKit.*+com.klaay.app'
+  'com.apple.WebKit.*+com.klaay.app.*'
+  'com.apple.WebKit.*+com.klaay.klaayguard*'
 )
 
 log() { echo "$1"; [ -z "$ROOT" ] && /usr/bin/logger -t com.klaay.klaayguard.uninstall "$1"; return 0; }

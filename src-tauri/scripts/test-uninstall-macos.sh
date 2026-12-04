@@ -155,6 +155,18 @@ make_file "$folders/com.klaay.klaayguard.dev/x"
 make_file "$temps/KlaayGuard-pkg-123/x"
 make_file "$temps/klaayguard-open.AbCd"
 ours+=("$folders/com.klaay.app" "$folders/com.klaay.klaayguard.dev" "$temps/KlaayGuard-pkg-123" "$temps/klaayguard-open.AbCd")
+# The folders macOS makes for the app's WebKit processes.
+for dir in "$folders" "$temps"; do
+  for name in com.apple.WebKit.Networking+com.klaay.app com.apple.WebKit.WebContent+com.klaay.app; do
+    make_file "$dir/$name/x"
+    ours+=("$dir/$name")
+  done
+  make_file "$dir/com.apple.WebKit.Networking+com.other.app/x"
+done
+for name in com.apple.WebKit.GPU+com.klaay.app.development com.apple.WebKit.GPU+com.klaay.klaayguard.dev; do
+  make_file "$temps/$name/x"
+  ours+=("$temps/$name")
+done
 
 # --- What the script must leave ---------------------------------------------
 theirs=(
@@ -163,6 +175,8 @@ theirs=(
   "$lib/LaunchAgents/com.other.agent.plist"
   "$lib/Logs/Other/other.log"
   "$folders/com.other.app/x"
+  "$folders/com.apple.WebKit.Networking+com.other.app/x"
+  "$temps/com.apple.WebKit.Networking+com.other.app/x"
   "$mac/Users/bob/Library/LaunchAgents/KlaayGuard.plist"
 )
 make_bundle "$mac/Applications/Other.app" com.other.app Other
