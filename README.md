@@ -339,6 +339,69 @@ self-update.
   the `KlaayGuard.desktop` login entry that v0.1.0 to v0.1.5 wrote. An AppImage
   file is a download, not an install, so it stays on disk.
 
+## Uninstall
+
+One script per platform removes KlaayGuard completely. Each script removes
+every install, login job and file that any released or development build
+wrote, and the stored sign-in and device identity. Add `--dry-run`
+(`-DryRun` on Windows) to list what the script removes without removing it.
+
+Each release attaches the scripts as `KlaayGuard_uninstall_macOS.sh`,
+`KlaayGuard_uninstall_Linux.sh` and `KlaayGuard_uninstall_Windows.ps1`.
+`https://github.com/klaayinc/klaayguard/releases/latest/download/<name>`
+serves the newest one, and the Employee Hub links there. A download has no
+execute bit, so run it through its interpreter as below, with the downloaded
+file in place of the path.
+
+- **macOS.** Run `sudo bash src-tauri/macos/uninstall.sh` in Terminal. It
+  covers every user on the Mac. A logged-out user's keychain is locked, so the
+  script reports their keychain items; run it again while that user is logged
+  in. Allow Terminal to access the Downloads folder when macOS asks: v0.1.12 to
+  v0.1.15 can leave `~/Downloads/KlaayGuard-update.dmg` there, and without that
+  access the script names the file and leaves it.
+- **Linux.** Run `sudo sh src-tauri/linux/uninstall.sh`. It purges the
+  `klaay-guard` and `klaay` packages and covers every user under `/home`. The
+  Secret Service answers only inside a session, so a logged-out user keeps the
+  stored sign-in until the script runs while they are logged in. It leaves
+  `/etc/klaay/no-repo`, which an administrator writes.
+- **Windows.** Run
+  `powershell -ExecutionPolicy Bypass -File src-tauri\windows\uninstall.ps1`
+  as the user who uses KlaayGuard. Run it as administrator to also remove a
+  per-machine `.msi` install. Credential Manager and `HKCU` belong to one user,
+  so each user who signed in runs it once.
+
+| Platform | What the script removes |
+| --- | --- |
+| macOS | Each bundle with the identifier `com.klaay.app` or `com.klaay.app.<suffix>` in `/Applications` and `~/Applications`, whatever its name, with the self-update copies `.KlaayGuard.app.old-<pid>` and `.KlaayGuard.app.update-<pid>`. The launchd jobs `com.klaay.klaayguard` (v0.1.2 on), `KlaayGuard` (v0.1.0), `KlaayGuard-Dev`, `KlaayGuard-Staging` and `com.klaay.klaayguard-dev` (development builds), `com.klaay.klaayguard.watcher` and `com.klaay.klaayguard.keepalive`, and any other plist that starts a KlaayGuard bundle, backup copies included. The `com.klaay.app*`, `KlaayGuard*` and `com.klaay.klaayguard*` folders in `Application Support`, `Caches`, `HTTPStorages`, `Logs`, `Preferences`, `Saved Application State`, `WebKit` and the per-user temporary folders. The `/tmp/klaayguard*.log` files of v0.1.0 to v0.1.12 and the `/tmp/com_klaay_app_si.sock` socket of v0.1.6 to v0.1.12. Crash reports. The keychain services `com.klaay.klaayguard` and `com.klaay.klaayguard.<suffix>`. The LaunchServices records of each removed bundle and of the `com.klaay.app` data folders. The package receipt `com.klaay.klaayguard`. |
+| Linux | The `klaay-guard` and `klaay` packages and their running agents, AppImage agents included. The login entries `klaayguard.desktop` and any autostart or menu entry that starts KlaayGuard. The `klaayguard://` handler in `mimeapps.list`. The `com.klaay.app*` folders in `~/.local/share`, `~/.config` and `~/.cache`, and `~/Library/Logs/com.klaay.app`, where v0.1.6 to v0.1.19 wrote the early log. AppImage files in `~/Applications`, `~/Downloads` and `~/.local/bin`. The Secret Service items of `com.klaay.klaayguard` and `com.klaay.klaayguard.<suffix>`. The package repository files and the rpm key `gpg-pubkey-dbdf659e`. |
+| Windows | Each NSIS and `.msi` install in Add/Remove Programs with the publisher Klaay and the name `KlaayGuard` or `klaay`. The `KlaayGuard`, `KlaayGuard-Dev`, `KlaayGuard-Staging` and `klaay` Run values. A `klaayguard://` handler that starts KlaayGuard. The `com.klaay.app*` folders in `%LOCALAPPDATA%` and `%APPDATA%`, `%USERPROFILE%\Library\Logs\com.klaay.app`, the install folders, shortcuts and staged updates. The Credential Manager entries `auth_token.com.klaay.klaayguard*` and `device_identity.com.klaay.klaayguard*`. |
+
+The scripts delete the device identity. A later install on the same machine
+registers as a new device.
+
+On macOS, two records can stay after the uninstall. Neither starts anything:
+
+- launchd keeps an override record for each label that was ever enabled or
+  disabled (`com.klaay.klaayguard`, `KlaayGuard` and others). The script
+  deletes our records from
+  `/private/var/db/com.apple.xpc.launchd/disabled.<uid>.plist` and reads the
+  file back. Run from Terminal, the delete works. Run from a context macOS
+  refuses that write, such as an AppleScript password dialog, the script
+  prints a `NOTE` for each record it keeps. launchd also holds the records in
+  memory, so `launchctl print-disabled` shows them until the next restart.
+- The "Allow in the Background" list keeps the `com.klaay.klaayguard` entry
+  for some minutes after the job file goes. macOS then removes it by itself.
+
+`src-tauri/scripts/test-uninstall-every-version-macos.sh` installs, starts and
+uninstalls every released version on a real Mac and checks for traces after
+each one. It changes the Mac it runs on.
+
+The scripts do not remove a system-wide osquery. Development builds before
+commit `7085db2` installed one: the osquery `.pkg` on macOS, Chocolatey on
+Windows, and the osquery apt or rpm repository on Linux. No release tag
+carries that code. An osquery on a
+customer machine belongs to the customer.
+
 ## Automatic updates
 
 The agent checks `GET /klaayguard/updates/latest` at startup and then every
