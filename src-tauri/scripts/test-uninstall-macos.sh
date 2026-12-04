@@ -272,6 +272,37 @@ status=$?
 [ "$status" -eq 0 ] || fail "the uninstall fails on a Mac with nothing left: $out"
 grep -q '^removed ' <<<"$out" && fail "the second run removed something: $out"
 
+echo "==> a home folder not named after its account still loses the sign-in"
+# The folder name is "renamed", and the account that owns it is the test's.
+renamed="$workdir/renamed"
+make_file "$renamed/Library/Keychains/login.keychain-db"
+security_log="$workdir/security.log"
+cat > "$workdir/security" <<'STUB'
+#!/bin/bash
+[ "$1" = dump-keychain ] && echo '    "svce"<blob>="com.klaay.klaayguard"'
+exit 0
+STUB
+cat > "$workdir/lsregister" <<STUB
+#!/bin/bash
+[ "\$1" = -dump ] && printf 'path:       /gone/KlaayGuard.app (0x1)\nidentifier: com.klaay.app\n'
+[ "\$1" = -u ] && echo "\$2" >> "$workdir/forgotten.log"
+exit 0
+STUB
+# Deletes the one item, then reports that none is left.
+cat > "$workdir/launchctl-keychain" <<STUB
+#!/bin/bash
+[ -e "$security_log" ] && exit 1
+echo "\$*" > "$security_log"
+STUB
+chmod +x "$workdir/security" "$workdir/lsregister" "$workdir/launchctl-keychain"
+out=$(SECURITY="$workdir/security" LSREGISTER="$workdir/lsregister" LAUNCHCTL="$workdir/launchctl-keychain" \
+  bash -c ". '$UNINSTALL'; user_homes() { echo '$renamed'; }; remove_keychain_items; remove_launchservices_records" 2>&1)
+echo "$out"
+grep -q " -u $(id -un) .* delete-generic-password -s com.klaay.klaayguard " "$security_log" 2>/dev/null \
+  || fail "the uninstall kept the sign-in of a user whose home folder has another name"
+grep -qx /gone/KlaayGuard.app "$workdir/forgotten.log" 2>/dev/null \
+  || fail "the uninstall kept the LaunchServices record of a user whose home folder has another name"
+
 echo "==> sourcing the script runs nothing"
 bash -c ". '$UNINSTALL'; echo sourced" | grep -qx sourced || fail "sourcing the script ran main"
 
