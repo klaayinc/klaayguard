@@ -95,7 +95,13 @@ function Remove-Installs {
             if ($DryRun) { Log "would run $uninstaller /S"; continue }
             # _?= runs the uninstaller in place, so the wait covers the whole uninstall.
             $code = Invoke-Uninstaller $uninstaller @('/S', "_?=$dir")
-            if ($code -eq 0) { Log "ran $uninstaller" } elseif ($null -ne $code) { Fail "$uninstaller exited $code" }
+            if ($code -ne 0) {
+                # Keep the entry, so Windows still lists the install and a later
+                # run tries again. $null is a time-out, which already counts.
+                if ($null -ne $code) { Fail "$uninstaller exited $code" }
+                continue
+            }
+            Log "ran $uninstaller"
             Remove-PathItem $uninstaller
         }
         # An uninstaller removes only the key it was built with.
@@ -120,7 +126,10 @@ function Stop-Agents {
     foreach ($p in $procs) {
         if ($DryRun) { Log "would stop $($p.Path) (pid $($p.Id))"; continue }
         Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-        Log "stopped $($p.Path) (pid $($p.Id))"
+        # A process that still ends holds its files, so the sweep must wait.
+        Wait-Process -Id $p.Id -Timeout 10 -ErrorAction SilentlyContinue
+        if (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) { Fail "could not stop $($p.Path) (pid $($p.Id))" }
+        else { Log "stopped $($p.Path) (pid $($p.Id))" }
     }
 }
 
