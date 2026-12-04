@@ -146,6 +146,11 @@ jobs:
         working-directory: src-tauri
         run: bash scripts/test-uninstall-macos.sh
 
+      # Proves what the check of every release counts as a leftover.
+      - name: every-release check counts what stays
+        working-directory: src-tauri
+        run: bash scripts/test-uninstall-every-version-scan.sh
+
       # Proves each release attaches the three uninstall scripts under the
       # fixed names the Employee Hub links.
       - name: release attaches the uninstall scripts

@@ -33,6 +33,9 @@ UNINSTALL="${UNINSTALL:-$HERE/../macos/uninstall.sh}"
 REPO="${REPO:-klaayinc/klaayguard}"
 RUN_SECONDS="${RUN_SECONDS:-40}"
 SETTLE_SECONDS="${SETTLE_SECONDS:-6}"
+# macOS 15 removed each login item within a minute in run 47337153162.
+LOGIN_ITEM_SECONDS="${LOGIN_ITEM_SECONDS:-180}"
+LOGIN_ITEM_POLL_SECONDS="${LOGIN_ITEM_POLL_SECONDS:-5}"
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 # Folders where a new entry after a cycle is a trace even when its name does
@@ -148,8 +151,10 @@ scan_traces() {
     done
     # Processes.
     pgrep -fl 'KlaayGuard[^ /]*\.app/|/klaay\.app/|klaayguard-osqueryi' 2>/dev/null | sed 's/^/process: /'
-    # launchd jobs, loaded or with an override record.
-    launchctl print "gui/$USER_ID" 2>/dev/null | grep -iE 'klaay' | grep -v -iE 'klaay\.reviewfake' | sed 's/^[[:space:]]*/launchd-gui: /'
+    # Loaded launchd jobs. launchctl also lists the override records launchd
+    # holds in memory, as "label" => enabled. No command deletes one there, and
+    # one starts nothing without a job file. The records on disk are next.
+    launchctl print "gui/$USER_ID" 2>/dev/null | grep -iE 'klaay' | grep -v -iE 'klaay\.reviewfake|=> (enabled|disabled)$' | sed 's/^[[:space:]]*/launchd-gui: /'
     launchctl print system 2>/dev/null | grep -iE 'klaay' | sed 's/^[[:space:]]*/launchd-system: /'
     # The override records on disk, which outlive a restart.
     plutil -p "/private/var/db/com.apple.xpc.launchd/disabled.$USER_ID.plist" 2>/dev/null \
@@ -166,6 +171,17 @@ scan_traces() {
     as_user "$LSREGISTER" -dump 2>/dev/null | sed -n 's/^path:[[:space:]]*\(.*[Kk]laay[^/]*\.app\) (0x[0-9a-f]*)$/\1/p' | sort -u \
       | while IFS= read -r p; do [ -e "$p" ] || echo "launchservices: $p"; done
   } | sort -u
+}
+
+# Scan into $1. macOS removes the login item of a deleted job file on its own,
+# some time after the uninstall returns, so scan again while a new one shows.
+scan_after_uninstall() {
+  local out="$1" end=$((SECONDS + LOGIN_ITEM_SECONDS))
+  scan_traces > "$out"
+  while [ "$SECONDS" -lt "$end" ] && comm -13 "$ASSETS/known.txt" "$out" | grep -q '^login-item: '; do
+    sleep "$LOGIN_ITEM_POLL_SECONDS"
+    scan_traces > "$out"
+  done
 }
 
 # Top-level entries of the watched folders, one path per line.
@@ -254,7 +270,7 @@ run_all() {
     bash "$UNINSTALL" > "$ASSETS/cycle-$n.uninstall.log" 2>&1
     status=$?
     sleep "$SETTLE_SECONDS"
-    scan_traces > "$ASSETS/cycle-$n.after"
+    scan_after_uninstall "$ASSETS/cycle-$n.after"
     after="$ASSETS/cycle-$n.after.list"
     list_watched > "$after"
 
@@ -277,6 +293,9 @@ run_all() {
   touch "$ASSETS/done"
   [ "$failed" -eq 0 ]
 }
+
+# A test sources this file to call one function.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
 case "${1:-}" in
   download)
