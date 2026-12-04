@@ -66,7 +66,7 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-audit
 
@@ -75,7 +75,7 @@ jobs:
         run: cargo audit
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny
 
@@ -139,6 +139,18 @@ jobs:
       - name: preinstall removes earlier versions
         working-directory: src-tauri
         run: bash scripts/test-preinstall-removes-old-versions.sh
+
+      # Proves macos/uninstall.sh removes every bundle, login job and file any
+      # build wrote, the self-update copies included, and spares other apps.
+      - name: uninstall script removes every trace
+        working-directory: src-tauri
+        run: bash scripts/test-uninstall-macos.sh
+
+      # Proves each release attaches the three uninstall scripts under the
+      # fixed names the Employee Hub links.
+      - name: release attaches the uninstall scripts
+        working-directory: src-tauri
+        run: bash scripts/test-stage-uninstall-assets.sh
 
       # Proves the .pkg pins its payload to /Applications. Left unwired, this
       # test existed while the installer shipped a relocatable bundle, so a Mac
@@ -270,7 +282,7 @@ jobs:
         run: rake
 
       - name: Install tauri-cli
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: tauri-cli@2.11.4
 
@@ -310,6 +322,19 @@ jobs:
 
       - name: Install, upgrade and remove through the repositories
         run: src-tauri/scripts/test-package-repo.sh
+
+  # Proves linux/uninstall.sh removes the package, the running agents, the
+  # login entries, the per-user data and the package repository on Debian and
+  # Fedora, and spares what another app owns.
+  uninstall-linux:
+    name: uninstall script (apt + rpm, containers)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Uninstall every trace
+        run: src-tauri/scripts/test-uninstall-linux.sh
 
   # Proves the postinstall restarts the agent it replaces. Without that
   # step a package upgrade leaves the old process running the old binary,
@@ -361,7 +386,7 @@ jobs:
         run: rake
 
       - name: Install tauri-cli
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: tauri-cli@2.11.4
 
@@ -417,7 +442,7 @@ jobs:
         run: ./.github/scripts/fetch-osquery-windows.ps1
 
       - name: Install tauri-cli
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: tauri-cli@2.11.4
 
@@ -444,3 +469,13 @@ jobs:
           if (-not $msi) { throw "MSI missing; the earlier-install check needs it" }
           $v = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           ./.github/scripts/validate-windows-nsis.ps1 -Installer $exe.FullName -Version $v -Msi $msi.FullName
+
+      # Proves windows/uninstall.ps1 removes an NSIS and an .msi install side by
+      # side, the stored sign-in, the Run values and the data folders, and
+      # leaves what another app owns.
+      - name: Uninstall script removes every trace
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis -Filter *.exe | Select-Object -First 1
+          $msi = Get-ChildItem -Path src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi -Filter *.msi | Select-Object -First 1
+          ./src-tauri/scripts/test-uninstall-windows.ps1 -Installer $exe.FullName -Msi $msi.FullName

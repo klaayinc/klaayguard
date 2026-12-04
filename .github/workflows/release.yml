@@ -50,12 +50,29 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
     secrets: inherit
 
+  # The Employee Hub links releases/latest/download/KlaayGuard_uninstall_<os>,
+  # so every release carries the uninstall scripts under names with no version.
+  uninstall-scripts:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Attach the uninstall scripts
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          bash src-tauri/scripts/stage-uninstall-assets.sh "$RUNNER_TEMP/uninstall"
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP"/uninstall/* --repo "$GITHUB_REPOSITORY" --clobber
+
   # Publish the release to customers only after every platform build has uploaded
   # its assets, and only on main. Until this runs the release stays a draft, so a
   # failed build never ships a half-populated version. Marking it --latest is what
   # makes the download endpoints (GET /releases/latest) serve it.
   publish:
-    needs: [prepare, macos, linux, windows]
+    needs: [prepare, macos, linux, windows, uninstall-scripts]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
