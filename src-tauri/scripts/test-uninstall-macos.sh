@@ -163,6 +163,10 @@ for dir in "$folders" "$temps"; do
   done
   make_file "$dir/com.apple.WebKit.Networking+com.other.app/x"
 done
+for name in com.apple.WebKit.GPU+com.klaay.app.development com.apple.WebKit.GPU+com.klaay.klaayguard.dev; do
+  make_file "$temps/$name/x"
+  ours+=("$temps/$name")
+done
 
 # --- What the script must leave ---------------------------------------------
 theirs=(
