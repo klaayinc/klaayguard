@@ -4,7 +4,7 @@
 
 **KlaayGuard** is a tray-only desktop agent, written in Rust on Tauri 2. It
 collects security-posture telemetry with a bundled copy of
-[osquery](https://osquery.io) and reports it to the Klaay API every 15 minutes.
+[osquery](https://osquery.io) and reports it to the Klaay API once a day.
 It has no window and no web frontend.
 
 KlaayGuard is free software under GPL-3.0-or-later. See [License](#license).
@@ -38,12 +38,14 @@ sequenceDiagram
     Agent->>Agent: Store token in OS credential store
 
     %% Collection loop
-    loop Every 15 minutes
+    loop Every 5 minutes
         opt Token has fewer than 14 days left
             Agent->>API: POST /authenticate (Bearer token, upgrade mode)
             API-->>Agent: new 3-month token
             Agent->>Agent: Hold and store the new token
         end
+    end
+    loop Once a day
         Agent->>API: GET /klaayguard/config (Bearer token)
         API-->>Agent: Query set (id + optional SQL)
         Agent->>Osquery: Run each read-only query (--json)
@@ -57,28 +59,35 @@ Key properties:
 
 - **The server defines the queries.** The agent has no hardcoded query list.
   A safety gate accepts only a single read-only `SELECT` or `WITH` statement.
+- **One report a day, by the wall clock.** The loop wakes every 5 minutes and
+  sends when 24 hours have passed since the last report. Sleep does not
+  stretch the day. A failed report is tried again 15 minutes later. Both waits
+  are checked at a wake, so each is exact to 5 minutes. The agent keeps the
+  time of the last report in memory only, so a start of the agent reports at
+  once.
 - **No local database.** Rows go directly from osquery to the POST. Nothing
   is buffered on disk.
 - **Retries:** on `429`, `5xx`, or network errors the agent retries after
   60 s, then 120 s. A `401`/`403` clears the in-memory token and opens
   sign-in instead. The agent then tries again with the stored token. The first
-  try comes one collection interval later. Each wait doubles, up to 24 hours.
+  try comes 15 minutes later. Each wait doubles, up to 24 hours.
   Each `401`/`403` opens sign-in again. With no stored token, the agent sends
   nothing and opens nothing.
 - **Token renewal:** a token lasts three months. Once fewer than 14 days are
-  left, the agent asks `POST /authenticate` for a new one before the next
-  cycle. It names the token's own account when the token names one, then
-  holds and stores the new token. It takes any token a `201` carries, because
+  left, the agent asks `POST /authenticate` for a new one. It checks on each
+  wake of the collection loop, every 5 minutes, before any report. It names the
+  token's own account when the token names one, then holds and stores the new
+  token. It takes any token a `201` carries, because
   the server may already have revoked the old one; anything odd about it goes to
   the log and Sentry. A renewal that fails (network, `401`, `403`, `429`, `5xx`)
-  keeps the current token. After a network error the agent asks again next
-  cycle; after a refusal, 6 hours later by the wall clock, sleep included. Only
-  the collection cycle signs the agent out. One case the agent cannot tell from
+  keeps the current token. After a network error the agent asks again at the
+  next wake; after a refusal, 6 hours later by the wall clock, sleep included.
+  Only the collection cycle signs the agent out. One case the agent cannot tell from
   a network error: the server renewed and revoked the old token, but its reply
-  never arrived. The next cycle then gets a `401` and opens sign-in. The new
-  token is saved beside the loop, so a keychain waiting on an unlock prompt does
+  never arrived. The next report, up to a day later, then gets a `401` and opens
+  sign-in. The new token is saved beside the loop, so a keychain waiting on an unlock prompt does
   not hold up collection. A save the keychain refuses is tried again 6 hours
-  later, not every cycle.
+  later, not on every wake.
 - **osquery is bundled.** It ships as a Tauri sidecar named
   `klaayguard-osqueryi`, so it never collides with a system osquery install.
   The agent needs no admin rights to run.
@@ -209,7 +218,8 @@ All variables are optional.
 | `VITE_API_BASE_URL` | per environment | Klaay API base URL |
 | `VITE_FRONTEND_URL` | per environment | Klaay Frontend URL for sign-in and Employee Hub |
 | `VITE_SENTRY_DSN` | empty (Sentry off) | Sentry DSN; CI injects it for releases |
-| `KLAAYGUARD_COLLECTION_INTERVAL_SECONDS` | `900` | Collection loop interval |
+| `KLAAYGUARD_COLLECTION_INTERVAL_SECONDS` | `86400` | Wall-clock time between two reports. Sleep does not stretch it |
+| `KLAAYGUARD_COLLECTION_RETRY_SECONDS` | `900` | Wait before a new try after a failed report, and first wait of the signed-out tries |
 | `KLAAYGUARD_UPDATE_INTERVAL_SECONDS` | `21600` | Update check interval (macOS, Windows, Linux AppImage; `.deb` and `.rpm` update through the package repository) |
 | `KLAAYGUARD_FAILURE_FOCUS_DEBOUNCE_SECONDS` | `60` | Minimum gap between sign-in nudges |
 | `KLAAYGUARD_TOKEN_RENEW_WITHIN_SECONDS` | `1209600` | Renew the token once it has less than this left (14 days) |

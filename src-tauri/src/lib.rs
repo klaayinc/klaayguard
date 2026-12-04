@@ -43,7 +43,8 @@ use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 pub struct AppState {
     pub auth_token: RwLock<Option<String>>,
     pub api_base_url: String,
-    pub last_attempt_at: RwLock<Option<Instant>>,
+    /// When the agent last tried to report, and whether that try succeeded.
+    pub report_schedule: RwLock<ReportSchedule>,
     pub last_focus_at: RwLock<Option<Instant>>, // debounce for the sign-in nudge
     /// The device identity, resolved once per process (persisted by keychain).
     pub device_identity: RwLock<Option<String>>,
@@ -1530,7 +1531,7 @@ fn windows_disk_encryption_rows(
 
 /// Read the shell property for the system drive through PowerShell. The
 /// Shell COM object is the same path Explorer uses and needs no elevation.
-/// A spawn every 15 minutes is cheap; a COM binding in Rust is not worth it.
+/// A spawn once a day is cheap; a COM binding in Rust is not worth it.
 /// Under AppLocker/WDAC PowerShell runs in ConstrainedLanguage mode, where
 /// `New-Object -ComObject` is refused; that case exits 3 so the row can say
 /// the policy, not the property, is what blocked the read.
@@ -2741,8 +2742,92 @@ fn focus_debounce_seconds() -> u64 {
     env_seconds("KLAAYGUARD_FAILURE_FOCUS_DEBOUNCE_SECONDS", 60)
 }
 
+/// The agent reports once a day.
 fn collection_interval_seconds() -> u64 {
-    env_seconds("KLAAYGUARD_COLLECTION_INTERVAL_SECONDS", 900)
+    env_seconds("KLAAYGUARD_COLLECTION_INTERVAL_SECONDS", 24 * 60 * 60)
+}
+
+/// The wait before a try that follows a failed report, and the first wait of the
+/// signed-out schedule. Far shorter than the report period: a laptop that was
+/// offline at the due time reports soon after it is back, not a day later.
+fn collection_retry_seconds() -> u64 {
+    env_seconds("KLAAYGUARD_COLLECTION_RETRY_SECONDS", 900)
+}
+
+/// How often the collection loop wakes to ask whether a report is due, and to
+/// renew the token. See `ReportSchedule` for why the loop wakes often.
+const COLLECTION_POLL_SECONDS: u64 = 300;
+
+/// When the agent last tried to report, in wall-clock time.
+///
+/// `tokio::time::interval` counts monotonic time, which stops while the host
+/// sleeps. A laptop asleep every night would push a 24-hour interval out by the
+/// hours it slept, so a day-long report period would drift by hours each day.
+/// The loop wakes every `COLLECTION_POLL_SECONDS` and asks this schedule
+/// instead. The system clock moves on during sleep, so the first wake after
+/// the lid opens finds the report due.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ReportSchedule {
+    last_try: Option<SystemTime>,
+    reported: bool,
+}
+
+impl ReportSchedule {
+    /// A try starts. It counts as failed until `record_report`.
+    fn record_try(&mut self, now: SystemTime) {
+        self.last_try = Some(now);
+        self.reported = false;
+    }
+
+    /// The data reached the server on the try `record_try` last recorded.
+    fn record_report(&mut self) {
+        self.reported = true;
+    }
+
+    /// The wait after the last try: a full period after a report, a short
+    /// retry after a failure.
+    fn wait(&self, period: Duration, retry: Duration) -> Duration {
+        if self.reported {
+            period
+        } else {
+            retry.min(period)
+        }
+    }
+
+    fn due(&self, now: SystemTime, period: Duration, retry: Duration) -> bool {
+        self.last_try
+            .is_none_or(|last| check_due(last, now, self.wait(period, retry)))
+    }
+
+    /// The time until the next try. Zero when it is due.
+    fn remaining(&self, now: SystemTime, period: Duration, retry: Duration) -> Duration {
+        let Some(last) = self.last_try else {
+            return Duration::ZERO;
+        };
+        let elapsed = now.duration_since(last).unwrap_or(Duration::MAX);
+        self.wait(period, retry).saturating_sub(elapsed)
+    }
+}
+
+/// Drop a token wake stored before the loop began. The loop's first tick
+/// collects at once, so a stored wake would start a second report seconds
+/// after the first.
+async fn drop_stored_token_wake(state: &AppState) {
+    let _ = tokio::time::timeout(Duration::ZERO, state.token_acquired.notified()).await;
+}
+
+/// Whether this wake of the collection loop runs a cycle. A token acquired
+/// since the last wake runs one at once. A signed-out agent always goes on to
+/// `collection_tick`, which keeps its own schedule of tries.
+fn collection_due(state: &AppState, token_acquired: bool, now: SystemTime) -> bool {
+    let signed_in = lock_read(&state.auth_token).is_some();
+    token_acquired
+        || !signed_in
+        || lock_read(&state.report_schedule).due(
+            now,
+            Duration::from_secs(collection_interval_seconds()),
+            Duration::from_secs(collection_retry_seconds()),
+        )
 }
 
 /// Debounced sign-in nudge: opens the login page in the browser and posts a native
@@ -3581,7 +3666,7 @@ async fn run_cycle<R: tauri::Runtime>(
     let base = state.api_base_url.as_str();
 
     // Mark an attempt start and notify UI listeners
-    *lock_write(&state.last_attempt_at) = Some(Instant::now());
+    lock_write(&state.report_schedule).record_try(SystemTime::now());
     let _ = app.emit("collection:attempt", ());
 
     // 1) GET /klaayguard/config
@@ -3729,6 +3814,7 @@ async fn run_cycle<R: tauri::Runtime>(
         return Ok(());
     }
     if resp.status().is_success() {
+        lock_write(&state.report_schedule).record_report();
         let _ = app.emit("collection:success", json!({ "sent_rows": row_count }));
         log::info!("collection_success sent_rows={}", row_count);
         add_breadcrumb(
@@ -4099,15 +4185,21 @@ fn spawn_background_loop(app: tauri::AppHandle, state: Arc<AppState>) {
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
 
+        drop_stored_token_wake(&state).await;
         // interval's first tick fires immediately, giving the initial collection.
-        // Skip (don't burst) ticks missed while the machine was asleep. A token
-        // acquired between ticks (a sign-in after a sign-out or a 401) collects
-        // at once and restarts the interval from there, instead of waiting out
-        // the rest of the period behind a tray that says "Fetching now…".
-        let base = Duration::from_secs(collection_interval_seconds());
-        let mut interval = tokio::time::interval(base);
+        // The loop wakes often and sends only when `collection_due` says so:
+        // the report period is a day of wall-clock time, and a monotonic
+        // timer would stretch it by every hour the machine sleeps. Skip (don't
+        // burst) ticks missed while asleep. A token acquired between wakes (a
+        // sign-in after a sign-out or a 401) collects at once, instead of
+        // waiting behind a tray that says "Fetching now…".
+        let period = Duration::from_secs(collection_interval_seconds());
+        let mut interval =
+            tokio::time::interval(period.min(Duration::from_secs(COLLECTION_POLL_SECONDS)));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut retry = SignedOutRetry::new(base);
+        let mut retry = SignedOutRetry::new(Duration::from_secs(
+            collection_retry_seconds().min(period.as_secs()),
+        ));
         let mut renewal = token_renewal::Schedule::new(
             env_seconds(
                 "KLAAYGUARD_TOKEN_RENEW_WITHIN_SECONDS",
@@ -4120,12 +4212,10 @@ fn spawn_background_loop(app: tauri::AppHandle, state: Arc<AppState>) {
         );
         let save_token: SaveToken = Arc::new(keychain::save_token);
         loop {
-            tokio::select! {
-                _ = interval.tick() => {}
-                _ = state.token_acquired.notified() => {
-                    interval.reset();
-                }
-            }
+            let token_acquired = tokio::select! {
+                _ = interval.tick() => false,
+                _ = state.token_acquired.notified() => true,
+            };
             // Before the cycle, never beside it: a renewal revokes the token it
             // replaces, and a cycle still sending that token would read the 401
             // as a sign-out.
@@ -4137,6 +4227,9 @@ fn spawn_background_loop(app: tauri::AppHandle, state: Arc<AppState>) {
                 chrono::Utc::now().timestamp(),
             )
             .await;
+            if !collection_due(&state, token_acquired, SystemTime::now()) {
+                continue;
+            }
             if let Err(e) = collection_tick(
                 &app,
                 &state,
@@ -4878,8 +4971,10 @@ fn fmt_countdown(secs: i64) -> String {
     if secs <= 0 {
         return "Fetching now…".to_string();
     }
-    let (m, s) = (secs / 60, secs % 60);
-    if m > 0 {
+    let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
+    if h > 0 {
+        format!("Next fetch in {}h {:02}m", h, m)
+    } else if m > 0 {
         format!("Next fetch in {}m {:02}s", m, s)
     } else {
         format!("Next fetch in {}s", s)
@@ -4890,12 +4985,12 @@ fn fmt_countdown(secs: i64) -> String {
 /// countdown to the next fetch when signed in. Menu mutation runs on the main thread.
 fn refresh_tray<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &Arc<AppState>) {
     let (text, enabled) = if lock_read(&state.auth_token).is_some() {
-        let interval = collection_interval_seconds() as i64;
-        let remaining = match *lock_read(&state.last_attempt_at) {
-            Some(t) => (interval - t.elapsed().as_secs() as i64).max(0),
-            None => 0,
-        };
-        (fmt_countdown(remaining), false)
+        let remaining = lock_read(&state.report_schedule).remaining(
+            SystemTime::now(),
+            Duration::from_secs(collection_interval_seconds()),
+            Duration::from_secs(collection_retry_seconds()),
+        );
+        (fmt_countdown(remaining.as_secs() as i64), false)
     } else {
         ("Sign in".to_string(), true)
     };
@@ -6488,7 +6583,7 @@ pub fn run() {
     let state = Arc::new(AppState {
         auth_token: RwLock::new(None),
         api_base_url: api_base,
-        last_attempt_at: RwLock::new(None),
+        report_schedule: RwLock::new(ReportSchedule::default()),
         last_focus_at: RwLock::new(None),
         device_identity: RwLock::new(None),
         user_label: RwLock::new(None),
@@ -7079,7 +7174,7 @@ mod session_label_tests {
         Arc::new(AppState {
             auth_token: RwLock::new(None),
             api_base_url: api_base_url.to_string(),
-            last_attempt_at: RwLock::new(None),
+            report_schedule: RwLock::new(ReportSchedule::default()),
             last_focus_at: RwLock::new(None),
             device_identity: RwLock::new(None),
             user_label: RwLock::new(None),
@@ -7410,7 +7505,7 @@ mod signed_out_retry_tests {
     }
 
     #[test]
-    fn the_wait_doubles_from_the_collection_interval() {
+    fn the_wait_doubles_from_the_base() {
         assert_eq!(signed_out_retry_delay(1, BASE), secs(900));
         assert_eq!(signed_out_retry_delay(2, BASE), secs(1800));
         assert_eq!(signed_out_retry_delay(3, BASE), secs(3600));
@@ -10602,7 +10697,7 @@ mod token_renewal_tests {
     const DAY: i64 = 24 * 60 * 60;
     const NOW: i64 = 1_795_000_000;
     const RETRY: i64 = 6 * 60 * 60;
-    const CYCLE: i64 = 15 * 60;
+    const CYCLE: i64 = COLLECTION_POLL_SECONDS as i64;
 
     type Saved = Arc<Mutex<Vec<String>>>;
 
@@ -10773,7 +10868,7 @@ mod token_renewal_tests {
         assert_eq!(lock_read(&state.user_label).as_deref(), Some("Alice"));
         assert!(saved(&stored).is_empty());
 
-        // The next 15-minute cycle sends nothing.
+        // The next wake of the collection loop sends nothing.
         let step = renew_token_if_due(&state, &client(), &mut schedule, &save, NOW + CYCLE).await;
         assert_eq!(step, RenewalStep::Waiting);
         assert_eq!(requests(&seen), 1);
@@ -10942,8 +11037,8 @@ mod token_renewal_tests {
 
         renew_token_if_due(&state, &client(), &mut schedule, &refusing, NOW).await;
         settle(&mut schedule, NOW).await;
-        // A day of 15-minute cycles.
-        for cycle in 1..=96 {
+        // A day of wakes of the collection loop.
+        for cycle in 1..=288 {
             let now = NOW + cycle * CYCLE;
             renew_token_if_due(&state, &client(), &mut schedule, &refusing, now).await;
             settle(&mut schedule, now).await;
@@ -11049,5 +11144,196 @@ mod token_renewal_tests {
                 config_new,
             );
         }
+    }
+}
+
+// The agent reports once a day. These tests hold the period, the countdown the
+// tray shows for it, and the rule that sleep does not stretch it.
+#[cfg(test)]
+mod daily_report_tests {
+    use super::*;
+
+    #[test]
+    fn the_default_report_period_is_one_day() {
+        assert_eq!(collection_interval_seconds(), 24 * 60 * 60);
+    }
+
+    #[test]
+    fn the_tray_counts_down_in_hours_for_a_period_of_a_day() {
+        assert_eq!(fmt_countdown(86_340), "Next fetch in 23h 59m");
+        assert_eq!(fmt_countdown(3_600), "Next fetch in 1h 00m");
+        assert_eq!(fmt_countdown(125), "Next fetch in 2m 05s");
+        assert_eq!(fmt_countdown(7), "Next fetch in 7s");
+        assert_eq!(fmt_countdown(0), "Fetching now…");
+    }
+
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    const RETRY: Duration = Duration::from_secs(900);
+    const HOUR: Duration = Duration::from_secs(3600);
+
+    fn at(offset: Duration) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000) + offset
+    }
+
+    fn reported_at(offset: Duration) -> ReportSchedule {
+        let mut schedule = ReportSchedule::default();
+        schedule.record_try(at(offset));
+        schedule.record_report();
+        schedule
+    }
+
+    #[test]
+    fn a_new_agent_reports_at_once() {
+        let schedule = ReportSchedule::default();
+        assert!(schedule.due(at(Duration::ZERO), DAY, RETRY));
+        assert_eq!(
+            schedule.remaining(at(Duration::ZERO), DAY, RETRY),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn a_report_waits_a_full_day() {
+        let schedule = reported_at(Duration::ZERO);
+        // Wakes every five minutes for 24 hours less one wake: none is due.
+        for wake in 1..288 {
+            let now = at(Duration::from_secs(wake * COLLECTION_POLL_SECONDS));
+            assert!(!schedule.due(now, DAY, RETRY), "wake {wake}");
+        }
+        assert!(schedule.due(at(DAY), DAY, RETRY));
+    }
+
+    // A laptop closed at 18:00 and opened at 09:00 the next day. A monotonic
+    // timer saw 0 seconds of the 15 hours. The wall clock saw all of them.
+    #[test]
+    fn a_night_of_sleep_does_not_stretch_the_day() {
+        let report = Duration::from_secs(9 * 3600);
+        let schedule = reported_at(report);
+        let lid_closed = at(report + Duration::from_secs(9 * 3600));
+        let lid_opened = at(report + DAY);
+        assert!(!schedule.due(lid_closed, DAY, RETRY));
+        assert!(schedule.due(lid_opened, DAY, RETRY));
+    }
+
+    #[test]
+    fn a_failed_try_comes_again_after_the_retry_wait_not_a_day() {
+        let mut schedule = reported_at(Duration::ZERO);
+        schedule.record_try(at(DAY));
+        assert!(!schedule.due(at(DAY + RETRY - Duration::from_secs(1)), DAY, RETRY));
+        assert!(schedule.due(at(DAY + RETRY), DAY, RETRY));
+        schedule.record_try(at(DAY + RETRY));
+        schedule.record_report();
+        assert!(!schedule.due(at(DAY + RETRY + DAY - HOUR), DAY, RETRY));
+        assert!(schedule.due(at(DAY + RETRY + DAY), DAY, RETRY));
+    }
+
+    #[test]
+    fn the_retry_wait_never_passes_the_period() {
+        let mut schedule = ReportSchedule::default();
+        schedule.record_try(at(Duration::ZERO));
+        let period = Duration::from_secs(60);
+        assert!(schedule.due(at(period), period, RETRY));
+    }
+
+    #[test]
+    fn a_clock_that_moved_back_reports_instead_of_waiting() {
+        let schedule = reported_at(DAY);
+        assert!(schedule.due(at(Duration::ZERO), DAY, RETRY));
+        assert_eq!(
+            schedule.remaining(at(Duration::ZERO), DAY, RETRY),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn the_tray_counts_down_to_the_next_try() {
+        let schedule = reported_at(Duration::ZERO);
+        assert_eq!(schedule.remaining(at(HOUR), DAY, RETRY), DAY - HOUR);
+        assert_eq!(
+            schedule.remaining(at(DAY + HOUR), DAY, RETRY),
+            Duration::ZERO
+        );
+    }
+
+    // The stored token wakes the loop once at startup, and the first tick
+    // reports as well. Without this, the agent sends two reports in a row.
+    #[tokio::test]
+    async fn a_wake_stored_before_the_loop_starts_is_dropped() {
+        let state = signed_in_state();
+        state.token_acquired.notify_one();
+
+        drop_stored_token_wake(&state).await;
+
+        let woken =
+            tokio::time::timeout(Duration::from_millis(50), state.token_acquired.notified()).await;
+        assert!(woken.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_wake_after_the_loop_starts_still_counts() {
+        let state = signed_in_state();
+        drop_stored_token_wake(&state).await;
+
+        state.token_acquired.notify_one();
+
+        let woken =
+            tokio::time::timeout(Duration::from_millis(50), state.token_acquired.notified()).await;
+        assert!(woken.is_ok());
+    }
+
+    fn signed_in_state() -> Arc<AppState> {
+        let state = session_label_tests::state_at("http://127.0.0.1:0");
+        state.adopt_session("token".into(), None);
+        state
+    }
+
+    #[test]
+    fn a_signed_in_agent_skips_a_wake_inside_the_day() {
+        let state = signed_in_state();
+        lock_write(&state.report_schedule).record_try(at(Duration::ZERO));
+        lock_write(&state.report_schedule).record_report();
+        assert!(!collection_due(&state, false, at(HOUR)));
+        assert!(collection_due(&state, false, at(DAY)));
+    }
+
+    #[test]
+    fn a_new_token_reports_at_once() {
+        let state = signed_in_state();
+        lock_write(&state.report_schedule).record_try(at(Duration::ZERO));
+        lock_write(&state.report_schedule).record_report();
+        assert!(collection_due(&state, true, at(HOUR)));
+    }
+
+    #[test]
+    fn a_signed_out_agent_goes_on_to_its_own_retry_schedule() {
+        let state = session_label_tests::state_at("http://127.0.0.1:0");
+        lock_write(&state.report_schedule).record_try(at(Duration::ZERO));
+        lock_write(&state.report_schedule).record_report();
+        assert!(collection_due(&state, false, at(HOUR)));
+    }
+
+    // A cycle that the server refuses is a try, not a report: it comes again
+    // after the short retry wait.
+    #[tokio::test]
+    async fn a_refused_cycle_is_a_try_and_no_report() {
+        let app = tauri::test::mock_app();
+        let (api, _seen) =
+            test_api::api("401 Unauthorized", "{}".into(), test_api::nothing()).await;
+        let state = session_label_tests::state_at(&api);
+        *lock_write(&state.last_focus_at) = Some(Instant::now());
+        state.adopt_session("stale-token".into(), None);
+        run_cycle(
+            app.handle(),
+            &state,
+            &http_client(Some(Duration::from_secs(10))),
+        )
+        .await
+        .expect("a cycle");
+
+        let schedule = *lock_read(&state.report_schedule);
+        let after = SystemTime::now();
+        assert!(!schedule.due(after, DAY, RETRY));
+        assert!(schedule.due(after + RETRY + RETRY, DAY, RETRY));
+        assert!(!schedule.reported);
     }
 }
