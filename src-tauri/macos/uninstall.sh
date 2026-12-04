@@ -144,6 +144,9 @@ user_homes() {
 
 home_uid() { /usr/bin/stat -f %u "$1" 2>/dev/null; }
 
+# The account that owns a home folder. A renamed account keeps its folder name.
+home_user() { /usr/bin/stat -f %Su "$1" 2>/dev/null; }
+
 # The bundle identifier of an app bundle, or nothing.
 bundle_id() {
   /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist" 2>/dev/null
@@ -293,7 +296,7 @@ remove_launchservices_records() {
   local home user path
   [ -n "$ROOT" ] && return 0
   while IFS= read -r home; do
-    user="${home##*/}"
+    user=$(home_user "$home") || continue
     id -u "$user" >/dev/null 2>&1 || continue
     while IFS= read -r path; do
       [ -e "$path" ] && continue
@@ -394,7 +397,7 @@ remove_keychain_items() {
   local home user uid keychain svc deleted
   [ -n "$ROOT" ] && return 0
   while IFS= read -r home; do
-    user="${home##*/}"
+    user=$(home_user "$home") || continue
     uid=$(home_uid "$home") || continue
     keychain="$home/Library/Keychains/login.keychain-db"
     [ -f "$keychain" ] || continue

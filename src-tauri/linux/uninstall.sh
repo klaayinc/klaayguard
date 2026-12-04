@@ -55,22 +55,32 @@ users() {
     done
     return 0
   fi
-  getent passwd | while IFS=: read -r name _ uid _ _ home _; do
-    [ -d "$home" ] || continue
-    case "$home" in
-      /home/* | /root) echo "$name:$uid:$home" ;;
-      *) [ "$uid" -ge 1000 ] 2>/dev/null && [ "$uid" -ne 65534 ] && echo "$name:$uid:$home" ;;
-    esac
-  done
+  {
+    getent passwd | while IFS=: read -r name _ uid _ _ home _; do
+      [ -d "$home" ] || continue
+      case "$home" in
+        /home/* | /root) echo "$name:$uid:$home" ;;
+        *) [ "$uid" -ge 1000 ] 2>/dev/null && [ "$uid" -ne 65534 ] && echo "$name:$uid:$home" ;;
+      esac
+    done
+    # A directory service need not list its users, so take each folder under
+    # /home too, with its owner.
+    for home in /home/*; do
+      [ -d "$home" ] && stat -c '%U:%u:%n' "$home"
+    done
+  } | sort -s -t: -u -k3
 }
 
 # --- Packages ---------------------------------------------------------------
 
 remove_packages() {
   for pkg in klaay-guard klaay; do
-    # "installed", and "config-files": removed but not purged.
-    if command -v dpkg-query >/dev/null 2>&1 \
-      && dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -qE ' (installed|config-files)$'; then
+    # Every state but not-installed: also config-files (removed, not purged)
+    # and the states a stopped upgrade leaves, such as unpacked.
+    status=""
+    command -v dpkg-query >/dev/null 2>&1 \
+      && status=$(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null)
+    if [ -n "$status" ] && [ "$status" != not-installed ]; then
       # `klaay` is the pre-rename KlaayGuard package only when Klaay made it.
       dpkg-query -W -f='${Maintainer}' "$pkg" 2>/dev/null | grep -qi klaay || continue
       if [ "$DRY_RUN" -eq 1 ]; then
