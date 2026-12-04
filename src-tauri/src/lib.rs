@@ -2809,6 +2809,13 @@ impl ReportSchedule {
     }
 }
 
+/// Drop a token wake stored before the loop began. The loop's first tick
+/// collects at once, so a stored wake would start a second report seconds
+/// after the first.
+async fn drop_stored_token_wake(state: &AppState) {
+    let _ = tokio::time::timeout(Duration::ZERO, state.token_acquired.notified()).await;
+}
+
 /// Whether this wake of the collection loop runs a cycle. A token acquired
 /// since the last wake runs one at once. A signed-out agent always goes on to
 /// `collection_tick`, which keeps its own schedule of tries.
@@ -3992,6 +3999,7 @@ fn spawn_background_loop(app: tauri::AppHandle, state: Arc<AppState>) {
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
 
+        drop_stored_token_wake(&state).await;
         // interval's first tick fires immediately, giving the initial collection.
         // The loop wakes often and sends only when `collection_due` says so:
         // the report period is a day of wall-clock time, and a monotonic
@@ -10527,6 +10535,32 @@ mod daily_report_tests {
             schedule.remaining(at(DAY + HOUR), DAY, RETRY),
             Duration::ZERO
         );
+    }
+
+    // The stored token wakes the loop once at startup, and the first tick
+    // reports as well. Without this, the agent sends two reports in a row.
+    #[tokio::test]
+    async fn a_wake_stored_before_the_loop_starts_is_dropped() {
+        let state = signed_in_state();
+        state.token_acquired.notify_one();
+
+        drop_stored_token_wake(&state).await;
+
+        let woken =
+            tokio::time::timeout(Duration::from_millis(50), state.token_acquired.notified()).await;
+        assert!(woken.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_wake_after_the_loop_starts_still_counts() {
+        let state = signed_in_state();
+        drop_stored_token_wake(&state).await;
+
+        state.token_acquired.notify_one();
+
+        let woken =
+            tokio::time::timeout(Duration::from_millis(50), state.token_acquired.notified()).await;
+        assert!(woken.is_ok());
     }
 
     fn signed_in_state() -> Arc<AppState> {

@@ -17,7 +17,7 @@
 //! A 201 is a point of no return. Kiln revokes the token it replaces when that
 //! token names an account (kiln #6080). So the agent takes any token a 201
 //! carries, even one that looks wrong to it, and reports what looks wrong. The
-//! old token would fail at the next cycle anyway.
+//! old token would fail at the next report anyway.
 
 use serde_json::{json, Value};
 
@@ -265,7 +265,7 @@ impl Schedule {
     }
 
     /// Record a refused save. A keychain refuses when the person clicks Deny
-    /// on its prompt; asking again every cycle would put the prompt back on
+    /// on its prompt; asking again on every wake would put the prompt back on
     /// the screen 96 times a day.
     pub fn record_refused_save(&mut self, now_unix: i64) {
         self.next_save_at = Some(now_unix.saturating_add(self.retry_after()));
