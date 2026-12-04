@@ -4,7 +4,7 @@
 
 **KlaayGuard** is a tray-only desktop agent, written in Rust on Tauri 2. It
 collects security-posture telemetry with a bundled copy of
-[osquery](https://osquery.io) and reports it to the Klaay API every 15 minutes.
+[osquery](https://osquery.io) and reports it to the Klaay API once a day.
 It has no window and no web frontend.
 
 KlaayGuard is free software under GPL-3.0-or-later. See [License](#license).
@@ -38,7 +38,7 @@ sequenceDiagram
     Agent->>Agent: Store token in OS credential store
 
     %% Collection loop
-    loop Every 15 minutes
+    loop Once a day
         opt Token has fewer than 14 days left
             Agent->>API: POST /authenticate (Bearer token, upgrade mode)
             API-->>Agent: new 3-month token
@@ -62,7 +62,7 @@ Key properties:
 - **Retries:** on `429`, `5xx`, or network errors the agent retries after
   60 s, then 120 s. A `401`/`403` clears the in-memory token and opens
   sign-in instead. The agent then tries again with the stored token. The first
-  try comes one collection interval later. Each wait doubles, up to 24 hours.
+  try comes 15 minutes later. Each wait doubles, up to 24 hours.
   Each `401`/`403` opens sign-in again. With no stored token, the agent sends
   nothing and opens nothing.
 - **Token renewal:** a token lasts three months. Once fewer than 14 days are
@@ -211,7 +211,8 @@ All variables are optional.
 | `VITE_API_BASE_URL` | per environment | Klaay API base URL |
 | `VITE_FRONTEND_URL` | per environment | Klaay Frontend URL for sign-in and Employee Hub |
 | `VITE_SENTRY_DSN` | empty (Sentry off) | Sentry DSN; CI injects it for releases |
-| `KLAAYGUARD_COLLECTION_INTERVAL_SECONDS` | `900` | Collection loop interval |
+| `KLAAYGUARD_COLLECTION_INTERVAL_SECONDS` | `86400` | Wall-clock time between two reports. Sleep does not stretch it |
+| `KLAAYGUARD_COLLECTION_RETRY_SECONDS` | `900` | Wait before a new try after a failed report, and first wait of the signed-out tries |
 | `KLAAYGUARD_UPDATE_INTERVAL_SECONDS` | `21600` | Update check interval (macOS, Windows, Linux AppImage; `.deb` and `.rpm` update through the package repository) |
 | `KLAAYGUARD_FAILURE_FOCUS_DEBOUNCE_SECONDS` | `60` | Minimum gap between sign-in nudges |
 | `KLAAYGUARD_TOKEN_RENEW_WITHIN_SECONDS` | `1209600` | Renew the token once it has less than this left (14 days) |

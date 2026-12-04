@@ -29,9 +29,9 @@ pub const RENEW_WITHIN_SECS: u64 = 14 * 24 * 60 * 60;
 
 /// The least time between two renewal requests the server answered. A device
 /// whose renewal is refused (some SSO accounts answer 403 for weeks) asks four
-/// times a day rather than on every 15-minute cycle. `/authenticate` allows five
+/// times a day rather than on every wake of the collection loop. `/authenticate` allows five
 /// requests a minute, and an office of agents shares one address. A request
-/// that never reached the server waits only for the next cycle.
+/// that never reached the server waits only for the next wake.
 pub const RETRY_AFTER_SECS: u64 = 6 * 60 * 60;
 
 /// What the agent reads from its own token. The signature is not checked: the
