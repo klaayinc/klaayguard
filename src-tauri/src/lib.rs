@@ -4214,12 +4214,8 @@ fn spawn_background_loop(app: tauri::AppHandle, state: Arc<AppState>) {
         }
 
         drop_stored_token_wake(&state).await;
-        // The first wake comes at once, giving the initial collection. The loop
-        // wakes often and sends only when `collection_due` says so: the report
-        // period is a day of wall-clock time, and a monotonic timer would
-        // stretch it by every hour the machine sleeps. A token acquired between
-        // wakes (a sign-in after a sign-out or a 401) collects at once, instead
-        // of waiting behind a tray that says "Fetching now…".
+        // The first wake comes at once. Each later one comes from `next_wake`, and a
+        // token acquired between wakes (a new sign-in) collects at once.
         let period = Duration::from_secs(collection_interval_seconds());
         let mut wake = Duration::ZERO;
         let mut retry = SignedOutRetry::new(Duration::from_secs(
