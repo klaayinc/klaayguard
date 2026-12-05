@@ -38,7 +38,7 @@ sequenceDiagram
     Agent->>Agent: Store token in OS credential store
 
     %% Collection loop
-    loop Every 5 minutes
+    loop At least every 5 minutes
         opt Token has fewer than 14 days left
             Agent->>API: POST /authenticate (Bearer token, upgrade mode)
             API-->>Agent: new 3-month token
@@ -59,12 +59,12 @@ Key properties:
 
 - **The server defines the queries.** The agent has no hardcoded query list.
   A safety gate accepts only a single read-only `SELECT` or `WITH` statement.
-- **One report a day, by the wall clock.** The loop wakes every 5 minutes and
-  sends when 24 hours have passed since the last report. Sleep does not
-  stretch the day. A failed report is tried again 15 minutes later. Both waits
-  are checked at a wake, so each is exact to 5 minutes. The agent keeps the
-  time of the last report in memory only, so a start of the agent reports at
-  once.
+- **One report a day, by the wall clock.** The loop sends when 24 hours have
+  passed since the last report. Sleep does not stretch the day. A failed report
+  is tried again 15 minutes later. The loop wakes when the next try is due, and
+  at least every 5 minutes. After sleep, a try that fell due comes within
+  5 minutes. The agent keeps the time of the last report in memory only, so a
+  start of the agent reports at once.
 - **No local database.** Rows go directly from osquery to the POST. Nothing
   is buffered on disk.
 - **Retries:** on `429`, `5xx`, or network errors the agent retries after
@@ -75,7 +75,7 @@ Key properties:
   nothing and opens nothing.
 - **Token renewal:** a token lasts three months. Once fewer than 14 days are
   left, the agent asks `POST /authenticate` for a new one. It checks on each
-  wake of the collection loop, every 5 minutes, before any report. It names the
+  wake of the collection loop, at least every 5 minutes, before any report. It names the
   token's own account when the token names one, then holds and stores the new
   token. It takes any token a `201` carries, because
   the server may already have revoked the old one; anything odd about it goes to
