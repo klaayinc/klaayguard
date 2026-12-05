@@ -11376,6 +11376,24 @@ mod daily_report_tests {
         assert_eq!(next, RETRY + lag);
     }
 
+    // The loop timer stops while the host sleeps. A sleep of one poll at most
+    // bounds how late a report or a retry that fell due can come.
+    #[test]
+    fn no_loop_sleep_is_longer_than_one_poll() {
+        let poll = Duration::from_secs(COLLECTION_POLL_SECONDS);
+        let state = signed_in_state();
+        let mut retry = SignedOutRetry::new(RETRY);
+        lock_write(&state.report_schedule).record_try(at(Duration::ZERO));
+        lock_write(&state.report_schedule).record_report();
+        assert_eq!(next_wake(&state, &retry, at(HOUR)), poll);
+
+        *lock_write(&state.auth_token) = None;
+        for _ in 0..6 {
+            retry.record_attempt(at(Duration::ZERO));
+        }
+        assert_eq!(next_wake(&state, &retry, at(HOUR)), poll);
+    }
+
     // The due time can pass between the due check and the choice of the next wake.
     #[test]
     fn a_try_that_fell_due_after_the_check_comes_within_a_second() {
