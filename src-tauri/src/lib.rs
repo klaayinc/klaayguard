@@ -6342,7 +6342,7 @@ struct NudgeGate {
 static NUDGE_GATE: std::sync::Mutex<NudgeGate> = std::sync::Mutex::new(NudgeGate { last: None });
 
 /// Wake the update loop when `cfg.meta.latest_version` is newer than `current`.
-/// The config call repeats every 15 minutes, so a release wakes the loop once.
+/// The config call repeats with each report, so a release wakes the loop once.
 /// A missing or unreadable version wakes nothing: an older Kiln names none.
 fn nudge_from_config(cfg: &Value, current: &str, gate: &mut NudgeGate, wake: &tokio::sync::Notify) {
     let named = cfg["meta"]["latest_version"]
@@ -10380,7 +10380,7 @@ mod update_nudge_tests {
         }
     }
 
-    // Config comes every 15 minutes. One release must cause one early check, not one per cycle.
+    // Config comes with each report. One release must cause one early check, not one per cycle.
     #[tokio::test]
     async fn the_same_release_wakes_the_loop_once() {
         let wake = tokio::sync::Notify::new();
