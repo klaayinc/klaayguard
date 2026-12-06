@@ -2754,8 +2754,8 @@ fn collection_retry_seconds() -> u64 {
     env_seconds("KLAAYGUARD_COLLECTION_RETRY_SECONDS", 900)
 }
 
-/// How often the collection loop wakes to ask whether a report is due, and to
-/// renew the token. See `ReportSchedule` for why the loop wakes often.
+/// The longest the collection loop sleeps before it asks again whether a report
+/// is due, and renews the token. See `ReportSchedule` and `next_wake`.
 const COLLECTION_POLL_SECONDS: u64 = 300;
 
 /// When the agent last tried to report, in wall-clock time.
@@ -2763,7 +2763,7 @@ const COLLECTION_POLL_SECONDS: u64 = 300;
 /// `tokio::time::interval` counts monotonic time, which stops while the host
 /// sleeps. A laptop asleep every night would push a 24-hour interval out by the
 /// hours it slept, so a day-long report period would drift by hours each day.
-/// The loop wakes every `COLLECTION_POLL_SECONDS` and asks this schedule
+/// The loop wakes at least every `COLLECTION_POLL_SECONDS` and asks this schedule
 /// instead. The system clock moves on during sleep, so the first wake after
 /// the lid opens finds the report due.
 #[derive(Debug, Default, Clone, Copy)]
@@ -2814,6 +2814,23 @@ impl ReportSchedule {
 /// after the first.
 async fn drop_stored_token_wake(state: &AppState) {
     let _ = tokio::time::timeout(Duration::ZERO, state.token_acquired.notified()).await;
+}
+
+/// The sleep before the next wake: to the next try, from one second to one poll.
+/// A fixed tick lands just before a try is due and delays it by one poll.
+fn next_wake(state: &AppState, retry: &SignedOutRetry, now: SystemTime) -> Duration {
+    let period = Duration::from_secs(collection_interval_seconds());
+    let poll = period.min(Duration::from_secs(COLLECTION_POLL_SECONDS));
+    let left = if lock_read(&state.auth_token).is_some() {
+        lock_read(&state.report_schedule).remaining(
+            now,
+            period,
+            Duration::from_secs(collection_retry_seconds()),
+        )
+    } else {
+        retry.remaining(now)
+    };
+    left.clamp(Duration::from_secs(1), poll)
 }
 
 /// Whether this wake of the collection loop runs a cycle. A token acquired
@@ -3855,7 +3872,8 @@ fn signed_out_retry_delay(attempts: u32, base: Duration) -> Duration {
 struct SignedOutRetry {
     base: Duration,
     attempts: u32,
-    next_at: Option<Instant>,
+    /// Wall-clock time: a monotonic clock stops while the host sleeps.
+    next_at: Option<SystemTime>,
 }
 
 impl SignedOutRetry {
@@ -3867,12 +3885,22 @@ impl SignedOutRetry {
         }
     }
 
-    fn due(&self, now: Instant) -> bool {
-        self.next_at.is_none_or(|at| now >= at)
+    fn due(&self, now: SystemTime) -> bool {
+        self.remaining(now).is_zero()
+    }
+
+    /// The time until the next try. Zero when it is due, and when the clock
+    /// moved back past the whole wait.
+    fn remaining(&self, now: SystemTime) -> Duration {
+        let wait = signed_out_retry_delay(self.attempts, self.base);
+        self.next_at
+            .and_then(|at| at.duration_since(now).ok())
+            .filter(|left| *left <= wait)
+            .unwrap_or(Duration::ZERO)
     }
 
     /// Count a try that ended signed out, and set the time of the next one.
-    fn record_attempt(&mut self, now: Instant) {
+    fn record_attempt(&mut self, now: SystemTime) {
         self.attempts = self.attempts.saturating_add(1);
         self.next_at = Some(now + signed_out_retry_delay(self.attempts, self.base));
     }
@@ -3896,7 +3924,7 @@ async fn collection_tick<R: tauri::Runtime>(
     client: &reqwest::Client,
     retry: &mut SignedOutRetry,
     load_stored_token: fn() -> Result<Option<String>, String>,
-    now: Instant,
+    now: SystemTime,
 ) -> Result<(), String> {
     let signed_in = |state: &Arc<AppState>| lock_read(&state.auth_token).is_some();
 
@@ -4186,17 +4214,10 @@ fn spawn_background_loop(app: tauri::AppHandle, state: Arc<AppState>) {
         }
 
         drop_stored_token_wake(&state).await;
-        // interval's first tick fires immediately, giving the initial collection.
-        // The loop wakes often and sends only when `collection_due` says so:
-        // the report period is a day of wall-clock time, and a monotonic
-        // timer would stretch it by every hour the machine sleeps. Skip (don't
-        // burst) ticks missed while asleep. A token acquired between wakes (a
-        // sign-in after a sign-out or a 401) collects at once, instead of
-        // waiting behind a tray that says "Fetching now…".
+        // The first wake comes at once. Each later one comes from `next_wake`, and a
+        // token acquired between wakes (a new sign-in) collects at once.
         let period = Duration::from_secs(collection_interval_seconds());
-        let mut interval =
-            tokio::time::interval(period.min(Duration::from_secs(COLLECTION_POLL_SECONDS)));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut wake = Duration::ZERO;
         let mut retry = SignedOutRetry::new(Duration::from_secs(
             collection_retry_seconds().min(period.as_secs()),
         ));
@@ -4213,7 +4234,7 @@ fn spawn_background_loop(app: tauri::AppHandle, state: Arc<AppState>) {
         let save_token: SaveToken = Arc::new(keychain::save_token);
         loop {
             let token_acquired = tokio::select! {
-                _ = interval.tick() => false,
+                _ = tokio::time::sleep(wake) => false,
                 _ = state.token_acquired.notified() => true,
             };
             // Before the cycle, never beside it: a renewal revokes the token it
@@ -4227,26 +4248,26 @@ fn spawn_background_loop(app: tauri::AppHandle, state: Arc<AppState>) {
                 chrono::Utc::now().timestamp(),
             )
             .await;
-            if !collection_due(&state, token_acquired, SystemTime::now()) {
-                continue;
-            }
-            if let Err(e) = collection_tick(
-                &app,
-                &state,
-                &client,
-                &mut retry,
-                keychain::load_token,
-                Instant::now(),
-            )
-            .await
-            {
-                log::error!("cycle error: {}", e);
-                emit_error(
+            if collection_due(&state, token_acquired, SystemTime::now()) {
+                if let Err(e) = collection_tick(
                     &app,
-                    "collection:error",
-                    json!({ "stage": "internal", "error": e }),
-                );
+                    &state,
+                    &client,
+                    &mut retry,
+                    keychain::load_token,
+                    SystemTime::now(),
+                )
+                .await
+                {
+                    log::error!("cycle error: {}", e);
+                    emit_error(
+                        &app,
+                        "collection:error",
+                        json!({ "stage": "internal", "error": e }),
+                    );
+                }
             }
+            wake = next_wake(&state, &retry, SystemTime::now());
         }
     });
 }
@@ -6321,7 +6342,7 @@ struct NudgeGate {
 static NUDGE_GATE: std::sync::Mutex<NudgeGate> = std::sync::Mutex::new(NudgeGate { last: None });
 
 /// Wake the update loop when `cfg.meta.latest_version` is newer than `current`.
-/// The config call repeats every 15 minutes, so a release wakes the loop once.
+/// The config call repeats with each report, so a release wakes the loop once.
 /// A missing or unreadable version wakes nothing: an older Kiln names none.
 fn nudge_from_config(cfg: &Value, current: &str, gate: &mut NudgeGate, wake: &tokio::sync::Notify) {
     let named = cfg["meta"]["latest_version"]
@@ -7530,7 +7551,7 @@ mod signed_out_retry_tests {
         let state = quiet_state(&api);
         state.adopt_session("stale-token".into(), None);
         let mut retry = SignedOutRetry::new(BASE);
-        let now = Instant::now();
+        let now = SystemTime::now();
 
         collection_tick(
             app.handle(),
@@ -7556,7 +7577,7 @@ mod signed_out_retry_tests {
         let (api, seen) = api_answering("401 Unauthorized").await;
         let state = quiet_state(&api);
         let mut retry = SignedOutRetry::new(BASE);
-        let now = Instant::now();
+        let now = SystemTime::now();
         retry.attempts = 1;
         retry.next_at = Some(now);
 
@@ -7587,7 +7608,7 @@ mod signed_out_retry_tests {
         let (api, seen) = api_answering("401 Unauthorized").await;
         let state = quiet_state(&api);
         let mut retry = SignedOutRetry::new(BASE);
-        let now = Instant::now();
+        let now = SystemTime::now();
         retry.attempts = 1;
         retry.next_at = Some(now + secs(1));
 
@@ -7614,7 +7635,7 @@ mod signed_out_retry_tests {
         let (api, seen) = api_answering("401 Unauthorized").await;
         let state = quiet_state(&api);
         let mut retry = SignedOutRetry::new(BASE);
-        let now = Instant::now();
+        let now = SystemTime::now();
         retry.attempts = 1;
         retry.next_at = Some(now);
 
@@ -7644,7 +7665,7 @@ mod signed_out_retry_tests {
         let (api, seen) = api_answering("401 Unauthorized").await;
         let state = quiet_state(&api);
         let mut retry = SignedOutRetry::new(BASE);
-        let now = Instant::now();
+        let now = SystemTime::now();
         retry.attempts = 1;
         retry.next_at = Some(now);
 
@@ -7673,7 +7694,7 @@ mod signed_out_retry_tests {
         let (api, seen) = api_answering("200 OK").await;
         let state = quiet_state(&api);
         let mut retry = SignedOutRetry::new(BASE);
-        let now = Instant::now();
+        let now = SystemTime::now();
         retry.attempts = 4;
         retry.next_at = Some(now);
 
@@ -7703,7 +7724,7 @@ mod signed_out_retry_tests {
         let state = quiet_state(&api);
         state.adopt_session("fresh-token".into(), None);
         let mut retry = SignedOutRetry::new(BASE);
-        let now = Instant::now();
+        let now = SystemTime::now();
         retry.attempts = 5;
         retry.next_at = Some(now + DAY);
 
@@ -7729,7 +7750,7 @@ mod signed_out_retry_tests {
         let (api, _seen) = api_answering("401 Unauthorized").await;
         let state = quiet_state(&api);
         let mut retry = SignedOutRetry::new(BASE);
-        let now = Instant::now();
+        let now = SystemTime::now();
         retry.attempts = 40;
         retry.next_at = Some(now);
 
@@ -10359,7 +10380,7 @@ mod update_nudge_tests {
         }
     }
 
-    // Config comes every 15 minutes. One release must cause one early check, not one per cycle.
+    // Config comes with each report. One release must cause one early check, not one per cycle.
     #[tokio::test]
     async fn the_same_release_wakes_the_loop_once() {
         let wake = tokio::sync::Notify::new();
@@ -11294,6 +11315,100 @@ mod daily_report_tests {
         lock_write(&state.report_schedule).record_report();
         assert!(!collection_due(&state, false, at(HOUR)));
         assert!(collection_due(&state, false, at(DAY)));
+    }
+
+    /// Sleep as the collection loop does, from the wake at `from`, until `due`
+    /// says yes. Returns the time of that wake.
+    fn first_due_wake(
+        state: &AppState,
+        retry: &SignedOutRetry,
+        from: Duration,
+        due: impl Fn(SystemTime) -> bool,
+    ) -> Duration {
+        let mut elapsed = from;
+        loop {
+            elapsed += next_wake(state, retry, at(elapsed));
+            if due(at(elapsed)) {
+                return elapsed;
+            }
+        }
+    }
+
+    // A try starts a few seconds after its wake, once a token renewal is over.
+    // The next report must follow one day later, not one poll after that.
+    #[test]
+    fn the_next_report_comes_one_day_after_the_last() {
+        let state = signed_in_state();
+        let retry = SignedOutRetry::new(RETRY);
+        let lag = Duration::from_secs(3);
+        lock_write(&state.report_schedule).record_try(at(lag));
+        lock_write(&state.report_schedule).record_report();
+        let next = first_due_wake(&state, &retry, lag, |now| {
+            collection_due(&state, false, now)
+        });
+        assert_eq!(next, DAY + lag);
+    }
+
+    #[test]
+    fn a_failed_report_comes_again_one_retry_wait_later() {
+        let state = signed_in_state();
+        let retry = SignedOutRetry::new(RETRY);
+        let lag = Duration::from_secs(3);
+        lock_write(&state.report_schedule).record_try(at(lag));
+        let next = first_due_wake(&state, &retry, lag, |now| {
+            collection_due(&state, false, now)
+        });
+        assert_eq!(next, RETRY + lag);
+    }
+
+    #[test]
+    fn a_signed_out_retry_comes_when_its_wait_ends() {
+        let state = signed_in_state();
+        *lock_write(&state.auth_token) = None;
+        let mut retry = SignedOutRetry::new(RETRY);
+        let lag = Duration::from_secs(3);
+        retry.record_attempt(at(lag));
+        let next = first_due_wake(&state, &retry, lag, |now| retry.due(now));
+        assert_eq!(next, RETRY + lag);
+    }
+
+    // The loop timer stops while the host sleeps. A sleep of one poll at most
+    // bounds how late a report or a retry that fell due can come.
+    #[test]
+    fn no_loop_sleep_is_longer_than_one_poll() {
+        let poll = Duration::from_secs(COLLECTION_POLL_SECONDS);
+        let state = signed_in_state();
+        let mut retry = SignedOutRetry::new(RETRY);
+        lock_write(&state.report_schedule).record_try(at(Duration::ZERO));
+        lock_write(&state.report_schedule).record_report();
+        assert_eq!(next_wake(&state, &retry, at(HOUR)), poll);
+
+        *lock_write(&state.auth_token) = None;
+        for _ in 0..6 {
+            retry.record_attempt(at(Duration::ZERO));
+        }
+        assert_eq!(next_wake(&state, &retry, at(HOUR)), poll);
+    }
+
+    // The due time can pass between the due check and the choice of the next wake.
+    #[test]
+    fn a_try_that_fell_due_after_the_check_comes_within_a_second() {
+        let state = signed_in_state();
+        let retry = SignedOutRetry::new(RETRY);
+        lock_write(&state.report_schedule).record_try(at(Duration::ZERO));
+        lock_write(&state.report_schedule).record_report();
+        assert_eq!(next_wake(&state, &retry, at(DAY)), Duration::from_secs(1));
+    }
+
+    // The signed-out wait grows to a day. A host asleep through it tries at the
+    // first wake after it, and a clock set back does not stretch it.
+    #[test]
+    fn a_signed_out_wait_counts_sleep_and_survives_a_clock_set_back() {
+        let mut retry = SignedOutRetry::new(DAY);
+        retry.record_attempt(at(DAY));
+        assert!(!retry.due(at(DAY + DAY / 2)));
+        assert!(retry.due(at(DAY * 3)));
+        assert!(retry.due(at(Duration::ZERO)));
     }
 
     #[test]
