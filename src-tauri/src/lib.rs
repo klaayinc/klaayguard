@@ -347,7 +347,7 @@ fn auto_update_row_apt(
 /// mintupdate-automation-upgrade.timer and creates this file together; the
 /// daily upgrade script does nothing without the file. So Mint installs updates
 /// by itself only when the timer is enabled and the file exists.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 const MINT_AUTOMATION_FLAG: &str = "/var/lib/linuxmint/mintupdate-automatic-upgrades-enabled";
 
 /// The apt verdict, or Mint's own automation when that says on. `mint_timer` is
