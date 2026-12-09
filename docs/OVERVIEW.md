@@ -28,7 +28,7 @@ KlaayGuard has one main function and a small set of support functions.
 
 ### 2.1 Main function: collect and report
 
-Every 15 minutes, the agent completes this cycle:
+Once a day, the agent completes this cycle:
 
 1. It asks the Klaay server which checks to run.
 2. It runs the checks with [osquery](https://osquery.io), an open-source tool
@@ -53,7 +53,7 @@ running:
 - **Staying signed in.** A sign-in lasts three months. In its last 14 days the
   agent asks Klaay for a new one and stores it, so a device in use never needs
   a new sign-in. If the network is down, the agent keeps its current sign-in
-  and asks again at the next report. If Klaay refuses, it asks again 6 hours
+  and asks again within 5 minutes. If Klaay refuses, it asks again 6 hours
   later.
 - **Menu bar icon.** The agent shows a small icon in the menu bar. A green dot
   means signed in. A red dot means signed out. The menu names the signed-in
@@ -107,7 +107,7 @@ Klaay distributes installers from the
 You can also build the agent from source. See the [README](../README.md).
 The macOS installers are signed and notarized. The Linux packages and the
 Windows installer are not signed yet.
-macOS installs use a `.pkg` or `.dmg` file. Linux installs use a `.deb`
+macOS installs use a `.pkg` file. Linux installs use a `.deb`
 (Ubuntu, Debian), an `.rpm` (Fedora, RHEL), or an `.AppImage` (any
 distribution). Windows installs use an `.exe` installer, x64 only.
 

@@ -66,7 +66,7 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-audit
 
@@ -75,7 +75,7 @@ jobs:
         run: cargo audit
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny
 
@@ -127,12 +127,35 @@ jobs:
         working-directory: src-tauri
         run: bash scripts/test-postinstall-stops-agent.sh
 
+      # Proves the .pkg leaves the bundle replaceable by the admin who runs the
+      # agent. The self-update cannot swap a root-only bundle on macOS 15.
+      - name: postinstall opens the bundle to the admin group
+        working-directory: src-tauri
+        run: bash scripts/test-postinstall-bundle-updatable.sh
+
       # Proves the .pkg preinstall removes every earlier install before the
       # payload lands: a copy in ~/Applications, a bundle under another name,
       # and the login job tauri-plugin-autostart left behind in v0.1.0 to v0.1.5.
       - name: preinstall removes earlier versions
         working-directory: src-tauri
         run: bash scripts/test-preinstall-removes-old-versions.sh
+
+      # Proves macos/uninstall.sh removes every bundle, login job and file any
+      # build wrote, the self-update copies included, and spares other apps.
+      - name: uninstall script removes every trace
+        working-directory: src-tauri
+        run: bash scripts/test-uninstall-macos.sh
+
+      # Proves what the check of every release counts as a leftover.
+      - name: every-release check counts what stays
+        working-directory: src-tauri
+        run: bash scripts/test-uninstall-every-version-scan.sh
+
+      # Proves each release attaches the three uninstall scripts under the
+      # fixed names the Employee Hub links.
+      - name: release attaches the uninstall scripts
+        working-directory: src-tauri
+        run: bash scripts/test-stage-uninstall-assets.sh
 
       # Proves the .pkg pins its payload to /Applications. Left unwired, this
       # test existed while the installer shipped a relocatable bundle, so a Mac
@@ -141,11 +164,30 @@ jobs:
         working-directory: src-tauri
         run: bash scripts/test-pkg-structure.sh
 
+      # Proves a macOS release uploads only the .pkg, and fails when it cannot
+      # build that file.
+      - name: macOS ships only the .pkg
+        run: bash .github/scripts/test-macos-ships-only-pkg.sh
+
       # Proves the release tag is the only source of the version: no VERSION
       # file, no version in tauri.conf.json, a placeholder in Cargo.toml, and
       # no workflow that reads or stamps a second copy.
       - name: single version source
         run: bash .github/scripts/test-single-version-source.sh
+
+  # Installs a real .pkg and moves the bundle as the self-update does. Pinned to
+  # macOS 15, which refuses that move for a root:wheel bundle. macOS 26 allows
+  # it, so `macos-latest` cannot show the failure.
+  pkg-install-macos:
+    name: pkg install stays updatable (macOS 15)
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the .pkg and replace the bundle
+        working-directory: src-tauri
+        run: bash scripts/test-pkg-install-updatable.sh
 
   build:
     name: Build (${{ matrix.target }})
@@ -245,7 +287,7 @@ jobs:
         run: rake
 
       - name: Install tauri-cli
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: tauri-cli@2.11.4
 
@@ -285,6 +327,19 @@ jobs:
 
       - name: Install, upgrade and remove through the repositories
         run: src-tauri/scripts/test-package-repo.sh
+
+  # Proves linux/uninstall.sh removes the package, the running agents, the
+  # login entries, the per-user data and the package repository on Debian and
+  # Fedora, and spares what another app owns.
+  uninstall-linux:
+    name: uninstall script (apt + rpm, containers)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Uninstall every trace
+        run: src-tauri/scripts/test-uninstall-linux.sh
 
   # Proves the postinstall restarts the agent it replaces. Without that
   # step a package upgrade leaves the old process running the old binary,
@@ -336,7 +391,7 @@ jobs:
         run: rake
 
       - name: Install tauri-cli
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: tauri-cli@2.11.4
 
@@ -392,7 +447,7 @@ jobs:
         run: ./.github/scripts/fetch-osquery-windows.ps1
 
       - name: Install tauri-cli
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: tauri-cli@2.11.4
 
@@ -419,3 +474,13 @@ jobs:
           if (-not $msi) { throw "MSI missing; the earlier-install check needs it" }
           $v = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           ./.github/scripts/validate-windows-nsis.ps1 -Installer $exe.FullName -Version $v -Msi $msi.FullName
+
+      # Proves windows/uninstall.ps1 removes an NSIS and an .msi install side by
+      # side, the stored sign-in, the Run values and the data folders, and
+      # leaves what another app owns.
+      - name: Uninstall script removes every trace
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis -Filter *.exe | Select-Object -First 1
+          $msi = Get-ChildItem -Path src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi -Filter *.msi | Select-Object -First 1
+          ./src-tauri/scripts/test-uninstall-windows.ps1 -Installer $exe.FullName -Msi $msi.FullName

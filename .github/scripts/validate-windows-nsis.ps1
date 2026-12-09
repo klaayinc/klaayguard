@@ -196,8 +196,7 @@ $agent = Wait-ForAgent
 if (-not $agent) {
     Fail "no KlaayGuard process after the install; the machine is unmonitored until the next logon"
 } elseif (@($agent).Count -ne 1) {
-    # Two agents is PROD-4603: two tray icons, the device double-reporting every
-    # 15 minutes.
+    # Two agents is PROD-4603: two tray icons, the device double-reporting.
     #
     # Know what this catches here. The job sets neither VITE_API_BASE_URL nor
     # APP_DEFAULT_API_BASE_URL, so the build under test talks to production,

@@ -6,7 +6,7 @@
 //! agents that start milliseconds apart therefore both find no socket, both
 //! unlink, and both bind: each one believes it is alone, and neither can ever
 //! see the other. That is PROD-4603 — two tray icons after a self-update, the
-//! device double-reporting every 15 minutes.
+//! device double-reporting.
 //!
 //! `flock(LOCK_EX | LOCK_NB)` is one syscall, so exactly one caller wins. The
 //! kernel drops the lock when the holder dies, so there is no stale file to

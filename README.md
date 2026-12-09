@@ -4,7 +4,7 @@
 
 **KlaayGuard** is a tray-only desktop agent, written in Rust on Tauri 2. It
 collects security-posture telemetry with a bundled copy of
-[osquery](https://osquery.io) and reports it to the Klaay API every 15 minutes.
+[osquery](https://osquery.io) and reports it to the Klaay API once a day.
 It has no window and no web frontend.
 
 KlaayGuard is free software under GPL-3.0-or-later. See [License](#license).
@@ -38,12 +38,14 @@ sequenceDiagram
     Agent->>Agent: Store token in OS credential store
 
     %% Collection loop
-    loop Every 15 minutes
+    loop At least every 5 minutes
         opt Token has fewer than 14 days left
             Agent->>API: POST /authenticate (Bearer token, upgrade mode)
             API-->>Agent: new 3-month token
             Agent->>Agent: Hold and store the new token
         end
+    end
+    loop Once a day
         Agent->>API: GET /klaayguard/config (Bearer token)
         API-->>Agent: Query set (id + optional SQL)
         Agent->>Osquery: Run each read-only query (--json)
@@ -57,28 +59,35 @@ Key properties:
 
 - **The server defines the queries.** The agent has no hardcoded query list.
   A safety gate accepts only a single read-only `SELECT` or `WITH` statement.
+- **One report a day, by the wall clock.** The loop sends when 24 hours have
+  passed since the last report. Sleep does not stretch the day. A failed report
+  is tried again 15 minutes later. The loop wakes when the next try is due, and
+  at least every 5 minutes. After sleep, a try that fell due comes within
+  5 minutes. The agent keeps the time of the last report in memory only, so a
+  start of the agent reports at once.
 - **No local database.** Rows go directly from osquery to the POST. Nothing
   is buffered on disk.
 - **Retries:** on `429`, `5xx`, or network errors the agent retries after
   60 s, then 120 s. A `401`/`403` clears the in-memory token and opens
   sign-in instead. The agent then tries again with the stored token. The first
-  try comes one collection interval later. Each wait doubles, up to 24 hours.
+  try comes 15 minutes later. Each wait doubles, up to 24 hours.
   Each `401`/`403` opens sign-in again. With no stored token, the agent sends
   nothing and opens nothing.
 - **Token renewal:** a token lasts three months. Once fewer than 14 days are
-  left, the agent asks `POST /authenticate` for a new one before the next
-  cycle. It names the token's own account when the token names one, then
-  holds and stores the new token. It takes any token a `201` carries, because
+  left, the agent asks `POST /authenticate` for a new one. It checks on each
+  wake of the collection loop, at least every 5 minutes, before any report. It names the
+  token's own account when the token names one, then holds and stores the new
+  token. It takes any token a `201` carries, because
   the server may already have revoked the old one; anything odd about it goes to
   the log and Sentry. A renewal that fails (network, `401`, `403`, `429`, `5xx`)
-  keeps the current token. After a network error the agent asks again next
-  cycle; after a refusal, 6 hours later by the wall clock, sleep included. Only
-  the collection cycle signs the agent out. One case the agent cannot tell from
+  keeps the current token. After a network error the agent asks again at the
+  next wake; after a refusal, 6 hours later by the wall clock, sleep included.
+  Only the collection cycle signs the agent out. One case the agent cannot tell from
   a network error: the server renewed and revoked the old token, but its reply
-  never arrived. The next cycle then gets a `401` and opens sign-in. The new
-  token is saved beside the loop, so a keychain waiting on an unlock prompt does
+  never arrived. The next report, up to a day later, then gets a `401` and opens
+  sign-in. The new token is saved beside the loop, so a keychain waiting on an unlock prompt does
   not hold up collection. A save the keychain refuses is tried again 6 hours
-  later, not every cycle.
+  later, not on every wake.
 - **osquery is bundled.** It ships as a Tauri sidecar named
   `klaayguard-osqueryi`, so it never collides with a system osquery install.
   The agent needs no admin rights to run.
@@ -97,11 +106,10 @@ that differ only in their baked-in URLs. Asset naming:
 KlaayGuard_<version>_<macOS_universal|macOS_arm64|macOS_x64|Linux_x86_64|Windows_x64>_<variant>.<ext>
 ```
 
-- **macOS:** one universal build for Apple Silicon and Intel. The
-  `KlaayGuard_<version>_macOS_universal_<variant>.pkg` installer is preferred,
-  see below. The same universal `.dmg` (drag to Applications) ships under two
-  names, `macOS_arm64` and `macOS_x64`, because every updater up to v0.1.69
-  looks for those names.
+- **macOS:** one universal build for Apple Silicon and Intel, shipped only as
+  `KlaayGuard_<version>_macOS_universal_<variant>.pkg`, see below. Releases
+  before the `.dmg` removal also hold a `.dmg` under the names `macOS_arm64`
+  and `macOS_x64`.
 - **Linux:** `.deb`, `.rpm`, and `.AppImage`.
 - **Windows:** an `.exe` installer (NSIS), x64 only. It needs no
   administrator rights. Klaay does not sign it yet, so Windows shows a
@@ -155,28 +163,27 @@ KLAAY_ENV=development VITE_API_BASE_URL=http://localhost:3000 VITE_FRONTEND_URL=
   cargo tauri build && open src-tauri/target/release/bundle/macos/KlaayGuard.app
 ```
 
-### macOS installer (`.pkg`) vs disk image (`.dmg`)
+### macOS installer (`.pkg`)
 
-The release pipeline ships **both** a drag-to-Applications `.dmg` and a
-double-click `.pkg` installer. The installer is preferred for first-time setup:
-its `postinstall` script ([`src-tauri/macos/scripts/postinstall`](src-tauri/macos/scripts/postinstall))
+The release pipeline ships a double-click `.pkg` installer as the only macOS
+installer. Its `postinstall` script ([`src-tauri/macos/scripts/postinstall`](src-tauri/macos/scripts/postinstall))
 registers the launchd LaunchAgent **at install time**, so auto-start and the
 `KeepAlive` auto-restart are active immediately — the user never has to
-launch the app first. (The DMG relies on the app installing its own agent on
-first launch, which is skipped if the user drags it to /Applications but never
-opens it.)
+launch the app first.
 
 The postinstall reuses the app's own logic through the `--install-agent` CLI
 seam rather than re-implementing `launchctl` in shell; the app still
 self-installs the agent on launch as an idempotent fallback. The in-app
-auto-updater always uses the `.dmg` (the agent is already running during an
-update, so the first-launch gap does not apply).
+auto-updater downloads the `.pkg`, checks that team `8QK45RW8QK` signed it,
+unpacks it as the user, and swaps the app in. It does not run the package
+scripts (the agent is already running during an update, so the first-launch
+gap does not apply).
 
 Building the signed installer requires a **Developer ID Installer** identity
 (separate from the Developer ID Application cert used to codesign the `.app`),
 provided to CI as the `APPLE_INSTALLER_CERTIFICATE` /
-`APPLE_INSTALLER_CERTIFICATE_PASSWORD` secrets. Until those are configured the
-`.pkg` step is skipped and only the `.dmg` ships. Build one locally with:
+`APPLE_INSTALLER_CERTIFICATE_PASSWORD` secrets. Without them the macOS release
+job fails. Build one locally with:
 
 ```bash
 # after `cargo tauri build` has produced KlaayGuard.app
@@ -211,7 +218,8 @@ All variables are optional.
 | `VITE_API_BASE_URL` | per environment | Klaay API base URL |
 | `VITE_FRONTEND_URL` | per environment | Klaay Frontend URL for sign-in and Employee Hub |
 | `VITE_SENTRY_DSN` | empty (Sentry off) | Sentry DSN; CI injects it for releases |
-| `KLAAYGUARD_COLLECTION_INTERVAL_SECONDS` | `900` | Collection loop interval |
+| `KLAAYGUARD_COLLECTION_INTERVAL_SECONDS` | `86400` | Wall-clock time between two reports. Sleep does not stretch it |
+| `KLAAYGUARD_COLLECTION_RETRY_SECONDS` | `900` | Wait before a new try after a failed report, and first wait of the signed-out tries |
 | `KLAAYGUARD_UPDATE_INTERVAL_SECONDS` | `21600` | Update check interval (macOS, Windows, Linux AppImage; `.deb` and `.rpm` update through the package repository) |
 | `KLAAYGUARD_FAILURE_FOCUS_DEBOUNCE_SECONDS` | `60` | Minimum gap between sign-in nudges |
 | `KLAAYGUARD_TOKEN_RENEW_WITHIN_SECONDS` | `1209600` | Renew the token once it has less than this left (14 days) |
@@ -338,6 +346,69 @@ self-update.
   an AppImage or from `/usr/bin/klaay` with the package agent. It also removes
   the `KlaayGuard.desktop` login entry that v0.1.0 to v0.1.5 wrote. An AppImage
   file is a download, not an install, so it stays on disk.
+
+## Uninstall
+
+One script per platform removes KlaayGuard completely. Each script removes
+every install, login job and file that any released or development build
+wrote, and the stored sign-in and device identity. Add `--dry-run`
+(`-DryRun` on Windows) to list what the script removes without removing it.
+
+Each release attaches the scripts as `KlaayGuard_uninstall_macOS.sh`,
+`KlaayGuard_uninstall_Linux.sh` and `KlaayGuard_uninstall_Windows.ps1`.
+`https://github.com/klaayinc/klaayguard/releases/latest/download/<name>`
+serves the newest one, and the Employee Hub links there. A download has no
+execute bit, so run it through its interpreter as below, with the downloaded
+file in place of the path.
+
+- **macOS.** Run `sudo bash src-tauri/macos/uninstall.sh` in Terminal. It
+  covers every user on the Mac. A logged-out user's keychain is locked, so the
+  script reports their keychain items; run it again while that user is logged
+  in. Allow Terminal to access the Downloads folder when macOS asks: v0.1.12 to
+  v0.1.15 can leave `~/Downloads/KlaayGuard-update.dmg` there, and without that
+  access the script names the file and leaves it.
+- **Linux.** Run `sudo sh src-tauri/linux/uninstall.sh`. It purges the
+  `klaay-guard` and `klaay` packages and covers every user under `/home`. The
+  Secret Service answers only inside a session, so a logged-out user keeps the
+  stored sign-in until the script runs while they are logged in. It leaves
+  `/etc/klaay/no-repo`, which an administrator writes.
+- **Windows.** Run
+  `powershell -ExecutionPolicy Bypass -File src-tauri\windows\uninstall.ps1`
+  as the user who uses KlaayGuard. Run it as administrator to also remove a
+  per-machine `.msi` install. Credential Manager and `HKCU` belong to one user,
+  so each user who signed in runs it once.
+
+| Platform | What the script removes |
+| --- | --- |
+| macOS | Each bundle with the identifier `com.klaay.app` or `com.klaay.app.<suffix>` in `/Applications` and `~/Applications`, whatever its name, with the self-update copies `.KlaayGuard.app.old-<pid>` and `.KlaayGuard.app.update-<pid>`. The launchd jobs `com.klaay.klaayguard` (v0.1.2 on), `KlaayGuard` (v0.1.0), `KlaayGuard-Dev`, `KlaayGuard-Staging` and `com.klaay.klaayguard-dev` (development builds), `com.klaay.klaayguard.watcher` and `com.klaay.klaayguard.keepalive`, and any other plist that starts a KlaayGuard bundle, backup copies included. The `com.klaay.app*`, `KlaayGuard*` and `com.klaay.klaayguard*` folders in `Application Support`, `Caches`, `HTTPStorages`, `Logs`, `Preferences`, `Saved Application State`, `WebKit` and the per-user temporary folders. The `/tmp/klaayguard*.log` files of v0.1.0 to v0.1.12 and the `/tmp/com_klaay_app_si.sock` socket of v0.1.6 to v0.1.12. Crash reports. The keychain services `com.klaay.klaayguard` and `com.klaay.klaayguard.<suffix>`. The LaunchServices records of each removed bundle and of the `com.klaay.app` data folders. The package receipt `com.klaay.klaayguard`. |
+| Linux | The `klaay-guard` and `klaay` packages and their running agents, AppImage agents included. The login entries `klaayguard.desktop` and any autostart or menu entry that starts KlaayGuard. The `klaayguard://` handler in `mimeapps.list`. The `com.klaay.app*` folders in `~/.local/share`, `~/.config` and `~/.cache`, and `~/Library/Logs/com.klaay.app`, where v0.1.6 to v0.1.19 wrote the early log. AppImage files in `~/Applications`, `~/Downloads` and `~/.local/bin`. The Secret Service items of `com.klaay.klaayguard` and `com.klaay.klaayguard.<suffix>`. The package repository files and the rpm key `gpg-pubkey-dbdf659e`. |
+| Windows | Each NSIS and `.msi` install in Add/Remove Programs with the publisher Klaay and the name `KlaayGuard` or `klaay`. The `KlaayGuard`, `KlaayGuard-Dev`, `KlaayGuard-Staging` and `klaay` Run values. A `klaayguard://` handler that starts KlaayGuard. The `com.klaay.app*` folders in `%LOCALAPPDATA%` and `%APPDATA%`, `%USERPROFILE%\Library\Logs\com.klaay.app`, the install folders, shortcuts and staged updates. The Credential Manager entries `auth_token.com.klaay.klaayguard*` and `device_identity.com.klaay.klaayguard*`. |
+
+The scripts delete the device identity. A later install on the same machine
+registers as a new device.
+
+On macOS, two records can stay after the uninstall. Neither starts anything:
+
+- launchd keeps an override record for each label that was ever enabled or
+  disabled (`com.klaay.klaayguard`, `KlaayGuard` and others). The script
+  deletes our records from
+  `/private/var/db/com.apple.xpc.launchd/disabled.<uid>.plist` and reads the
+  file back. Run from Terminal, the delete works. Run from a context macOS
+  refuses that write, such as an AppleScript password dialog, the script
+  prints a `NOTE` for each record it keeps. launchd also holds the records in
+  memory, so `launchctl print-disabled` shows them until the next restart.
+- The "Allow in the Background" list keeps the `com.klaay.klaayguard` entry
+  for some minutes after the job file goes. macOS then removes it by itself.
+
+`src-tauri/scripts/test-uninstall-every-version-macos.sh` installs, starts and
+uninstalls every released version on a real Mac and checks for traces after
+each one. It changes the Mac it runs on.
+
+The scripts do not remove a system-wide osquery. Development builds before
+commit `7085db2` installed one: the osquery `.pkg` on macOS, Chocolatey on
+Windows, and the osquery apt or rpm repository on Linux. No release tag
+carries that code. An osquery on a
+customer machine belongs to the customer.
 
 ## Automatic updates
 

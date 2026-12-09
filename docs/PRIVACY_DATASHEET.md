@@ -1,12 +1,12 @@
 # KlaayGuard Privacy Datasheet
 
 **Product:** KlaayGuard desktop agent
-**Version of this document:** 2026-11-09
+**Version of this document:** 2026-12-09
 **Audience:** Customer security and privacy reviewers (incl. BYOD deployments)
 
 ## 1. Overview
 
-KlaayGuard is a lightweight desktop agent that collects a narrow set of security-posture telemetry from a workstation and reports it to the Klaay platform every 15 minutes. KlaayGuard is built on [osquery](https://osquery.io), an open-source endpoint instrumentation tool originally developed at Facebook and now widely used in enterprise security programs.
+KlaayGuard is a lightweight desktop agent that collects a narrow set of security-posture telemetry from a workstation and reports it to the Klaay platform once a day. KlaayGuard is built on [osquery](https://osquery.io), an open-source endpoint instrumentation tool originally developed at Facebook and now widely used in enterprise security programs.
 
 KlaayGuard's purpose is limited to verifying that workstations that must meet controls (disk encryption enabled, screen lock configured, OS patch level current) actually meet them. It is not an EDR or DLP product, and it is not designed for general endpoint surveillance.
 
@@ -28,13 +28,17 @@ The agent runs only the queries the Klaay server instructs it to. The current pr
 | `bitlocker_info` (Windows only) | Per-volume drive letter, protection status, conversion status, encryption method. Readable only when the agent runs elevated; a standard install sends no rows | Raw evidence behind the `disk_encryption` verdict | Data at rest (CTRL-165) |
 | `windows_security_center` (Windows only) | Windows Security Center verdicts: firewall, antivirus, antispyware, automatic updates, user account control, internet settings, security center service | Verify firewall, antivirus, and update posture | Antivirus (CTRL-152), Endpoint (CTRL-151), Security patches (CTRL-084) |
 | `windows_security_products` (Windows only) | Each registered security product: name, type, state, state timestamp, signatures-up-to-date flag | Verify antivirus and firewall products are on and current | Antivirus (CTRL-152) |
-| `macos_malware_protection` (macOS only) | The XProtect version from its `Info.plist`, and the `ConfigDataInstall` value from `com.apple.SoftwareUpdate` in `/Library/Preferences` and `/Library/Managed Preferences` | Verify the built-in antivirus still installs its definitions | Antivirus (CTRL-152) |
+| `macos_malware_protection` (macOS only) | The XProtect version from its `Info.plist`, and the `ConfigDataInstall` value from `com.apple.SoftwareUpdate` in `/Library/Preferences` and `/Library/Managed Preferences`. Also the names of running processes that match a list of third-party antivirus protection daemons that the Klaay server sets, today only Malwarebytes' `RTProtectionDaemon`; no other process name is sent | Verify the built-in antivirus still installs its definitions, or that a third-party antivirus protects in real time | Antivirus (CTRL-152) |
 | `linux_clamav` (Linux only) | Two counts: whether a `clamd` program exists at `/usr/sbin`, `/usr/bin`, `/usr/local/sbin` or `/usr/local/bin`, and whether a process named `clamd` runs | Verify ClamAV is installed and running | Antivirus (CTRL-152) |
 | `patches` (Windows only) | Installed hotfix ID, description, install date | Patch-level verification | Security patches (CTRL-084) |
 | `password_policy` (Windows only) | The local account policy from `NetUserModalsGet`: minimum password length, maximum and minimum password age, password history size, lockout threshold, lockout duration and window | Verify password and lockout configuration | Password configuration (CTRL-103) |
 | `screenlock_registry` (Windows only) | The raw `ScreenSaveActive`, `ScreenSaverIsSecure`, and `ScreenSaveTimeOut` values under `HKEY_CURRENT_USER\Control Panel\Desktop` | Raw evidence behind the `screenlock` verdict | Auto screen lock (CTRL-097) |
 | `auto_update` (macOS, Linux) | Whether the OS installs updates by itself. macOS: four keys only, `AutomaticCheckEnabled`, `AutomaticDownload`, `AutomaticallyInstallMacOSUpdates` and `CriticalUpdateInstall`, from `com.apple.SoftwareUpdate` in `/Library/Preferences` and `/Library/Managed Preferences`. Linux: an enabled yes / no / unknown, the package manager that answered (apt or dnf), and a one-line reason, read from `apt-config`, `systemctl is-enabled`, `/etc/dnf/automatic.conf` and `/usr/share/dnf5/dnf5-plugins/automatic.conf` | Verify automatic updates are on | Security patches (CTRL-084) |
 | `preferences` (scoped) | Two specific macOS keys only: `askForPassword` and `askForPasswordDelay` under `com.apple.screensaver` | Verify screensaver password requirement | Auto screen lock (CTRL-097) |
+
+Each report also carries the result of the last update attempt and its time: updated, failed, skipped or no update. After a failed or skipped update, it carries a short error text too. The text holds 500 characters at most, and the agent writes the user's home folder as `~`. It can name a folder the app runs from. The next good update check removes the text. To see that an update happened, the agent keeps the version of its last start in a file in its own data folder.
+
+Each request for the collection plan carries the agent's version, the operating system family (`macos`, `windows` or `linux`) and the device identifier, once the agent has one.
 
 No password values, hashes, or password contents of any kind are collected. On Windows the `password_policy` row carries the local policy (lengths, ages, lockout counts), never a password.
 
@@ -48,7 +52,7 @@ KlaayGuard does **not** collect any of the following:
 - Screen captures or screen recordings
 - Microphone, camera, or any media input
 - Geolocation
-- Running-process names, command-line arguments, or process metadata. On Linux, `linux_clamav` counts the processes named `clamd` on the device and sends only that count
+- Running-process names, command-line arguments, or process metadata. On Linux, `linux_clamav` counts the processes named `clamd` on the device and sends only that count. On macOS, `macos_malware_protection` sends only the names of running processes on its list of antivirus protection daemons
 - Network connections, listening ports, DNS queries, or ARP tables
 - Installed application inventory (deb/rpm/msi packages)
 - USB or PCI device inventory
@@ -89,7 +93,7 @@ The agent runs as the logged-in user, not as root/Administrator, and therefore c
 - All transmission is over **HTTPS** to `https://api.klaay.com`.
 - Authentication uses expiring JWT bearer tokens; the agent's token is valid for three months and is stored in the operating system's secure credential store (macOS Keychain, Windows Credential Manager, or the Linux secret service).
 - Sign-in happens once, at first start, in the user's default browser at `https://app.klaay.com`. The browser hands the agent a one-time code on a local loopback address (`127.0.0.1`); the agent exchanges that code, plus a secret that never leaves the agent process, for its token. The token never travels through a URL, and no other program on the machine can spend the code (RFC 8252, RFC 7636).
-- The agent uploads collected rows in batches every **15 minutes**. There is no real-time streaming and no peer-to-peer or third-party data flow.
+- The agent uploads collected rows in batches once a day. There is no real-time streaming and no peer-to-peer or third-party data flow.
 - Optional crash and error telemetry is sent to Sentry only if a Sentry DSN is configured by Klaay; this stream contains application stack traces and version metadata, not collected osquery data.
 
 ## 7. Updates
