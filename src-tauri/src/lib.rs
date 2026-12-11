@@ -7901,6 +7901,28 @@ mod update_selection_tests {
     }
 
     #[test]
+    fn every_updater_finds_its_file_when_the_name_has_no_environment() {
+        let assets: Vec<ReleaseAsset> = serde_json::from_value(json!([
+            {"id": 1, "name": "x", "original_name": "KlaayGuard_0.2.0_Linux_x86_64.deb"},
+            {"id": 2, "name": "x", "original_name": "KlaayGuard_0.2.0_Linux_x86_64.AppImage"},
+            {"id": 3, "name": "x", "original_name": "KlaayGuard_0.2.0_macOS_universal.pkg"},
+            {"id": 4, "name": "x", "original_name": "KlaayGuard_0.2.0_Windows_x64.exe"}
+        ]))
+        .unwrap();
+        assert_eq!(select_appimage_asset(&assets, "x86_64").unwrap().id, 2);
+        assert_eq!(
+            select_macos_asset(&assets, "macOS_arm64", "Apple silicon")
+                .unwrap()
+                .id,
+            3
+        );
+        assert_eq!(
+            select_windows_installer_asset(&assets, "x64").unwrap().id,
+            4
+        );
+    }
+
+    #[test]
     fn a_pkg_download_is_recognised_by_its_xar_header() {
         assert!(is_pkg_payload(b"xar!\x00\x1c\x00\x01rest"));
         assert!(!is_pkg_payload(b"koly-dmg-trailer"));
