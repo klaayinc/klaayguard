@@ -101,14 +101,15 @@ jobs:
           for tag in $tags; do
             [ "$kept" -lt 5 ] || break
             assets=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-            if ! grep -q '_Linux_x86_64_production\.deb$' <<<"$assets" \
-               || ! grep -q '_Linux_x86_64_production\.rpm$' <<<"$assets"; then
+            if ! grep -qE '_Linux_x86_64(_production)?\.deb$' <<<"$assets" \
+               || ! grep -qE '_Linux_x86_64(_production)?\.rpm$' <<<"$assets"; then
               echo "skipping $tag: no production .deb and .rpm"
               continue
             fi
             dir=$(mktemp -d)
             for attempt in 1 2 3; do
               if gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$dir" --clobber \
+                   --pattern '*_Linux_x86_64.deb' --pattern '*_Linux_x86_64.rpm' \
                    --pattern '*_Linux_x86_64_production.deb' --pattern '*_Linux_x86_64_production.rpm'; then
                 break
               fi

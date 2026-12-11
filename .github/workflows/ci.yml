@@ -169,6 +169,11 @@ jobs:
       - name: macOS ships only the .pkg
         run: bash .github/scripts/test-macos-ships-only-pkg.sh
 
+      # Proves only a production installer has no environment in its name, and
+      # that the package repository still takes the production packages.
+      - name: release asset names
+        run: bash .github/scripts/test-release-asset-names.sh
+
       # Proves the release tag is the only source of the version: no VERSION
       # file, no version in tauri.conf.json, a placeholder in Cargo.toml, and
       # no workflow that reads or stamps a second copy.
