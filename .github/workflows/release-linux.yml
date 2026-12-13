@@ -22,13 +22,18 @@ jobs:
       matrix:
         build: [development, staging, production]
         include:
+          # A customer saves the installer under its release name, so only
+          # the other builds put their environment in it.
           - build: development
+            name_suffix: _development
             api_url: "http://localhost:3000"
             frontend_url: "http://localhost:5173"
           - build: staging
+            name_suffix: _staging
             api_url: "https://api.klaay.dev"
             frontend_url: "https://app.klaay.dev"
           - build: production
+            name_suffix: ""
             api_url: "https://api.klaay.com"
             frontend_url: "https://app.klaay.com"
     steps:
@@ -130,13 +135,13 @@ jobs:
           EXPECT_PACKAGE_REPO=$expect ./.github/scripts/validate-linux-deb.sh "$DEB"
           EXPECT_PACKAGE_REPO=$expect ./.github/scripts/validate-linux-rpm.sh "$RPM"
 
-          RENAMED_APPIMAGE="KlaayGuard_${VERSION}_Linux_x86_64_${{ matrix.build }}.AppImage"
+          RENAMED_APPIMAGE="KlaayGuard_${VERSION}_Linux_x86_64${{ matrix.name_suffix }}.AppImage"
           cp "$APPIMAGE" "$RENAMED_APPIMAGE"
           uploaded+=("$RENAMED_APPIMAGE")
-          RENAMED_DEB="KlaayGuard_${VERSION}_Linux_x86_64_${{ matrix.build }}.deb"
+          RENAMED_DEB="KlaayGuard_${VERSION}_Linux_x86_64${{ matrix.name_suffix }}.deb"
           cp "$DEB" "$RENAMED_DEB"
           uploaded+=("$RENAMED_DEB")
-          RENAMED_RPM="KlaayGuard_${VERSION}_Linux_x86_64_${{ matrix.build }}.rpm"
+          RENAMED_RPM="KlaayGuard_${VERSION}_Linux_x86_64${{ matrix.name_suffix }}.rpm"
           cp "$RPM" "$RENAMED_RPM"
           uploaded+=("$RENAMED_RPM")
 

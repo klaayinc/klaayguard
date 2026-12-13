@@ -32,13 +32,18 @@ jobs:
       matrix:
         build: [development, staging, production]
         include:
+          # A customer saves the installer under its release name, so only
+          # the other builds put their environment in it.
           - build: development
+            name_suffix: _development
             api_url: "http://localhost:3000"
             frontend_url: "http://localhost:5173"
           - build: staging
+            name_suffix: _staging
             api_url: "https://api.klaay.dev"
             frontend_url: "https://app.klaay.dev"
           - build: production
+            name_suffix: ""
             api_url: "https://api.klaay.com"
             frontend_url: "https://app.klaay.com"
     steps:
@@ -185,7 +190,7 @@ jobs:
           # a partial upload becomes a published release that customers see.
           test -n "$EXE" || { echo "NSIS installer missing" >&2; exit 1; }
 
-          RENAMED="KlaayGuard_${VERSION}_Windows_x64_${{ matrix.build }}.exe"
+          RENAMED="KlaayGuard_${VERSION}_Windows_x64${{ matrix.name_suffix }}.exe"
           cp "$EXE" "$RENAMED"
           echo "Uploading to release $RELEASE_TAG in $GITHUB_REPOSITORY: $RENAMED"
           gh release upload "$RELEASE_TAG" "$RENAMED" --repo "$GITHUB_REPOSITORY" --clobber

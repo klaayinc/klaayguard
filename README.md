@@ -100,14 +100,19 @@ Key properties:
 Signed builds are published on the
 [GitHub releases page](https://github.com/klaayinc/klaayguard/releases).
 Each release carries three variants — `development`, `staging`, `production` —
-that differ only in their baked-in URLs. Asset naming:
+that differ only in their baked-in URLs. Customers use `production`, and its
+file names carry no variant:
 
 ```
-KlaayGuard_<version>_<macOS_universal|macOS_arm64|macOS_x64|Linux_x86_64|Windows_x64>_<variant>.<ext>
+KlaayGuard_<version>_<macOS_universal|Linux_x86_64|Windows_x64>.<ext>
+KlaayGuard_<version>_<macOS_universal|Linux_x86_64|Windows_x64>_<development|staging>.<ext>
 ```
+
+Releases published before this naming end each production name in
+`_production`.
 
 - **macOS:** one universal build for Apple Silicon and Intel, shipped only as
-  `KlaayGuard_<version>_macOS_universal_<variant>.pkg`, see below. Releases
+  a `.pkg`, see below. Releases
   before the `.dmg` removal also hold a `.dmg` under the names `macOS_arm64`
   and `macOS_x64`.
 - **Linux:** `.deb`, `.rpm`, and `.AppImage`.

@@ -71,7 +71,7 @@ To install the `.AppImage` file:
 1. Make the file executable:
 
    ```bash
-   chmod +x KlaayGuard_<version>_Linux_x86_64_<variant>.AppImage
+   chmod +x KlaayGuard_<version>_Linux_x86_64.AppImage
    ```
 
 2. Start it one time. Use the way that fits you:
@@ -80,7 +80,7 @@ To install the `.AppImage` file:
    - Start it from a terminal so it keeps running after the terminal closes:
 
      ```bash
-     setsid -f ./KlaayGuard_<version>_Linux_x86_64_<variant>.AppImage
+     setsid -f ./KlaayGuard_<version>_Linux_x86_64.AppImage
      ```
 
 Do not run the AppImage in the foreground of a terminal. It stops when you close
@@ -94,7 +94,7 @@ do not need the terminal again.
 
 1. Open the Klaay Employee Hub and choose the **KlaayGuard** card. It gives
    you the file for Windows, named
-   `KlaayGuard_<version>_Windows_x64_<variant>.exe`.
+   `KlaayGuard_<version>_Windows_x64.exe`.
 2. Double-click the file.
 3. Windows shows a blue **Windows protected your PC** box. This is expected.
    Klaay does not sign the installer yet.
