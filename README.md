@@ -506,8 +506,10 @@ The Rust process reports crashes and lifecycle events to GlitchTip project 3
 public intake host `logging.klaay.dev` or `logging.klaay.com`. A
 `VITE_SENTRY_DSN` set at process start overrides it. Every error is sent
 (`sample_rate` 1) and one in ten traces (`traces_sample_rate` 0.1).
-`send_default_pii` is off: crash telemetry carries no user data and no
-collected osquery data. See [docs/SENTRY_SETUP.md](docs/SENTRY_SETUP.md).
+`send_default_pii` is off, the device name is the fixed text `klaayguard`, and a
+filter writes the user's home folder as `~` in every event. Events carry no
+collected osquery data. They can carry the error text of a system tool. See
+[docs/SENTRY_SETUP.md](docs/SENTRY_SETUP.md).
 
 ## Logs
 

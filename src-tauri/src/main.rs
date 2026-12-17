@@ -55,6 +55,9 @@ fn sentry_options(environment: Option<String>) -> sentry::ClientOptions {
         // The `contexts` integration puts the machine's host name in every event
         // unless a server name is set. A host name names a person's device.
         .server_name("klaayguard")
+        // An error text can hold a path in the user's home folder, which names
+        // the user. This filter runs on every event, whoever built it.
+        .before_send(klaay_guard_lib::event_scrub::hide_home_in_event)
         // Send every error and a tenth of the traces (PROD-8114).
         .sample_rate(1.0)
         .traces_sample_rate(0.1);
@@ -187,6 +190,40 @@ mod sentry_options_tests {
     fn names_no_device() {
         let options = sentry_options(None);
         assert_eq!(options.server_name.as_deref(), Some("klaayguard"));
+    }
+
+    // A path in an error text names the user: /Users/<name> on macOS,
+    // C:\Users\<name> on Windows, /home/<name> on Linux.
+    #[test]
+    fn no_sent_event_holds_the_home_folder() {
+        let home = dirs::home_dir().expect("a home folder");
+        let escaped_home = serde_json::to_string(&home.to_string_lossy().to_string()).unwrap();
+        let escaped_home = escaped_home.trim_matches('"');
+        let lock = home.join("Library").join("com.klaay.app").join("lock");
+        let events = sentry::test::with_captured_events_options(
+            || {
+                sentry::add_breadcrumb(sentry::Breadcrumb {
+                    message: Some(format!("osquery_query_skipped: {}", lock.display())),
+                    data: [("stderr".to_string(), format!("{lock:?}: denied").into())].into(),
+                    ..Default::default()
+                });
+                sentry::capture_message(
+                    &format!("single_instance_lock_unavailable: {lock:?}: denied"),
+                    sentry::Level::Error,
+                );
+            },
+            sentry_options(Some("staging".to_string())),
+        );
+        assert_eq!(events.len(), 1);
+        let sent = serde_json::to_string(&events[0]).unwrap();
+        assert!(
+            !sent.contains(escaped_home),
+            "event holds the home folder: {sent}"
+        );
+        assert!(
+            sent.contains("~"),
+            "the path is still there, with ~: {sent}"
+        );
     }
 
     #[test]

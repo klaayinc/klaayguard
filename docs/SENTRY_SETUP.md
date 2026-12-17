@@ -15,7 +15,9 @@ The agent sends:
 - lifecycle messages (collection start, `sign_in_token_saved`, update steps)
   that make remote debugging possible without log access.
 
-It never sends collected osquery data.
+It never sends collected osquery data. An event can hold the error text of a
+system tool (`codesign`, `spctl`, `hdiutil`, `osqueryi`). That text names
+files and tables, and no collected rows.
 
 ## Configuration
 
@@ -45,6 +47,14 @@ Configuration lives in `src-tauri/src/main.rs`:
   in `.0`.
 - **Device name:** `server_name` is the fixed value `klaayguard`. Without it,
   the `contexts` integration sends the machine's host name.
+- **Home folder:** an error text can hold a path in the user's home folder, and
+  the path names the user. The `before_send` filter in
+  `src-tauri/src/event_scrub.rs` runs on every event. It writes the home folder
+  as `~` in every text of the event: the message, the breadcrumbs, the panic
+  text, the stack frames and the extra data. On Windows it also writes the
+  forms `C:\\Users\\name` (what `{:?}` prints) and `C:/Users/name`. The filter drops an event that it
+  cannot read back. It hides only the home folder of the user who runs the
+  agent. Any other text in an error stays as it is.
 - **Stack traces:** `attach_stacktrace: true`.
 - **Tags:** `component`, `os`, `arch`, and `app_version`.
 
