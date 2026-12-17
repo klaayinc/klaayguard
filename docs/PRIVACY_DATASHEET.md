@@ -94,7 +94,7 @@ The agent runs as the logged-in user, not as root/Administrator, and therefore c
 - Authentication uses expiring JWT bearer tokens; the agent's token is valid for three months and is stored in the operating system's secure credential store (macOS Keychain, Windows Credential Manager, or the Linux secret service).
 - Sign-in happens once, at first start, in the user's default browser at `https://app.klaay.com`. The browser hands the agent a one-time code on a local loopback address (`127.0.0.1`); the agent exchanges that code, plus a secret that never leaves the agent process, for its token. The token never travels through a URL, and no other program on the machine can spend the code (RFC 8252, RFC 7636).
 - The agent uploads collected rows in batches once a day. There is no real-time streaming and no peer-to-peer or third-party data flow.
-- Optional crash and error telemetry is sent to Sentry only if a Sentry DSN is configured by Klaay; this stream contains application stack traces and version metadata, not collected osquery data.
+- Crash and error telemetry goes over HTTPS to Klaay's own error tracker (GlitchTip) at `https://logging.klaay.com`, in the production build. The agent sends it only when a build has a DSN, and Klaay's staging and production builds have one. This stream contains application stack traces, error messages, version, operating system and device model. It never contains collected osquery data or the device's host name. The tracker also records the IP address of the connection.
 
 ## 7. Updates
 

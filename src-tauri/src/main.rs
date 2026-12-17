@@ -52,6 +52,9 @@ fn sentry_options(environment: Option<String>) -> sentry::ClientOptions {
         // deliberate, documented decision to collect a specific field.
         .send_default_pii(false)
         .attach_stacktrace(true)
+        // The `contexts` integration puts the machine's host name in every event
+        // unless a server name is set. A host name names a person's device.
+        .server_name("klaayguard")
         // Send every error and a tenth of the traces (PROD-8114).
         .sample_rate(1.0)
         .traces_sample_rate(0.1);
@@ -178,6 +181,12 @@ mod sentry_options_tests {
             format!("{:?}", options.traces_sampling_strategy),
             "FixedRate(0.1)"
         );
+    }
+
+    #[test]
+    fn names_no_device() {
+        let options = sentry_options(None);
+        assert_eq!(options.server_name.as_deref(), Some("klaayguard"));
     }
 
     #[test]

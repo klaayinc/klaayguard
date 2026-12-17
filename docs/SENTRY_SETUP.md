@@ -43,6 +43,8 @@ Configuration lives in `src-tauri/src/main.rs`:
   The SDK sends no user. GlitchTip still adds an `ip_address` to the event
   from the connection: the two test events of PROD-8114 carry one that ends
   in `.0`.
+- **Device name:** `server_name` is the fixed value `klaayguard`. Without it,
+  the `contexts` integration sends the machine's host name.
 - **Stack traces:** `attach_stacktrace: true`.
 - **Tags:** `component`, `os`, `arch`, and `app_version`.
 
