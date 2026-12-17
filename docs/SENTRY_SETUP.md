@@ -40,6 +40,9 @@ Configuration lives in `src-tauri/src/main.rs`:
 - **Release:** set from the crate version with `sentry::release_name!()`.
 - **PII:** `send_default_pii: false`. Crash telemetry must not carry client
   IPs or user identifiers. Do not enable this without a documented decision.
+  The SDK sends no user. GlitchTip still adds an `ip_address` to the event
+  from the connection: the two test events of PROD-8114 carry one that ends
+  in `.0`.
 - **Stack traces:** `attach_stacktrace: true`.
 - **Tags:** `component`, `os`, `arch`, and `app_version`.
 
