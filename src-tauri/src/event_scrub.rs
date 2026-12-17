@@ -20,9 +20,17 @@ pub fn hide_home_in_event(event: Event<'static>) -> Option<Event<'static>> {
 }
 
 fn hide_home_in_event_of(event: Event<'static>, home: Option<&str>) -> Option<Event<'static>> {
-    let mut json = serde_json::to_value(&event).ok()?;
-    hide_home_in_json(&mut json, home);
-    serde_json::from_value(json).ok()
+    let cleaned = serde_json::to_value(&event).and_then(|mut json| {
+        hide_home_in_json(&mut json, home);
+        serde_json::from_value(json)
+    });
+    match cleaned {
+        Ok(event) => Some(event),
+        Err(e) => {
+            log::warn!("an event was not sent, because its home folder could not be hidden: {e}");
+            None
+        }
+    }
 }
 
 fn hide_home_in_json(value: &mut Value, home: Option<&str>) {

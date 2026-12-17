@@ -220,9 +220,10 @@ mod sentry_options_tests {
             !sent.contains(escaped_home),
             "event holds the home folder: {sent}"
         );
+        let message = events[0].message.as_deref().unwrap_or_default();
         assert!(
-            sent.contains("~"),
-            "the path is still there, with ~: {sent}"
+            message.starts_with("single_instance_lock_unavailable: \"~"),
+            "the path starts with ~: {message}"
         );
     }
 

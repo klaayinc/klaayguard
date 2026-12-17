@@ -89,15 +89,16 @@ host. Then check the project for the startup lifecycle messages.
 
 ## Troubleshooting
 
-No events appear in Sentry:
+No events appear in GlitchTip:
 
 1. Confirm the build had a DSN: `VITE_SENTRY_DSN` set when the process
    started, or baked in when the build ran.
-2. Confirm the DSN is valid and the project exists in Sentry.
+2. Confirm the DSN is valid and project 3 exists in GlitchTip.
 3. Check the local log at `~/Library/Logs/com.klaay.app/KlaayGuard.log` —
-   panics are written there even when Sentry is off.
+   panics are written there even when reporting is off.
 
 ## Resources
 
 - [Sentry Rust Documentation](https://docs.sentry.io/platforms/rust/)
-- [Sentry Dashboard](https://sentry.io/)
+- GlitchTip project 3 (Klaayguard), organization `klaay`. Only devices on the
+  tailnet reach it, at `glitchtip.tailbfbe03.ts.net`.
