@@ -40,6 +40,27 @@ mod tests {
     }
 }
 
+/// The GlitchTip client options of every build.
+///
+/// `ClientOptions` is `#[non_exhaustive]`, so it is built with its setters
+/// rather than a struct literal.
+fn sentry_options(environment: Option<String>) -> sentry::ClientOptions {
+    let options = sentry::ClientOptions::new()
+        .maybe_release(sentry::release_name!())
+        // Do not attach client IP / user identifiers by default. This agent runs on
+        // employee endpoints; crash telemetry should not carry PII unless we make a
+        // deliberate, documented decision to collect a specific field.
+        .send_default_pii(false)
+        .attach_stacktrace(true)
+        // Send every error and a tenth of the traces (PROD-8114).
+        .sample_rate(1.0)
+        .traces_sample_rate(0.1);
+    match environment {
+        Some(environment) => options.environment(environment),
+        None => options,
+    }
+}
+
 fn main() {
     // Early panic hook: write to the platform log directory before Tauri and
     // its logger exist. Uses the same directory as tauri-plugin-log, so one
@@ -52,23 +73,11 @@ fn main() {
     // Runtime env first, then the compile-time default from build.rs. Released
     // builds run under launchd without these variables, so without the baked-in
     // fallback Sentry never activates in production.
-    //
-    // `ClientOptions` is `#[non_exhaustive]`, so it is built with its setters
-    // rather than a struct literal.
-    let options = sentry::ClientOptions::new()
-        .maybe_release(sentry::release_name!())
-        // Do not attach client IP / user identifiers by default. This agent runs on
-        // employee endpoints; crash telemetry should not carry PII unless we make a
-        // deliberate, documented decision to collect a specific field.
-        .send_default_pii(false)
-        .attach_stacktrace(true);
-    let options = match std::env::var("KLAAY_ENV")
-        .ok()
-        .or_else(|| option_env!("APP_DEFAULT_KLAAY_ENV").map(|s| s.to_string()))
-    {
-        Some(environment) => options.environment(environment),
-        None => options,
-    };
+    let options = sentry_options(
+        std::env::var("KLAAY_ENV")
+            .ok()
+            .or_else(|| option_env!("APP_DEFAULT_KLAAY_ENV").map(|s| s.to_string())),
+    );
     let _guard = sentry::init((
         std::env::var("VITE_SENTRY_DSN")
             .ok()
@@ -152,4 +161,29 @@ fn main() {
     klaay_guard_lib::append_early_log("[startup] KlaayGuard launching...");
 
     klaay_guard_lib::run()
+}
+
+#[cfg(test)]
+mod sentry_options_tests {
+    use super::sentry_options;
+
+    #[test]
+    fn sends_every_event_and_a_tenth_of_the_traces() {
+        let options = sentry_options(Some("staging".to_string()));
+        assert_eq!(
+            format!("{:?}", options.event_sampling_strategy),
+            "FixedRate(1.0)"
+        );
+        assert_eq!(
+            format!("{:?}", options.traces_sampling_strategy),
+            "FixedRate(0.1)"
+        );
+    }
+
+    #[test]
+    fn keeps_personal_data_off_and_names_the_environment() {
+        let options = sentry_options(Some("production".to_string()));
+        assert!(!options.send_default_pii);
+        assert_eq!(options.environment.as_deref(), Some("production"));
+    }
 }

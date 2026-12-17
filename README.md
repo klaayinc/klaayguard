@@ -222,7 +222,7 @@ All variables are optional.
 | `KLAAY_ENV` | `production` | Selects build environment; also the Sentry environment tag |
 | `VITE_API_BASE_URL` | per environment | Klaay API base URL |
 | `VITE_FRONTEND_URL` | per environment | Klaay Frontend URL for sign-in and Employee Hub |
-| `VITE_SENTRY_DSN` | empty (Sentry off) | Sentry DSN; CI injects it for releases |
+| `VITE_SENTRY_DSN` | empty (reporting off) | GlitchTip DSN; the release workflows set it per build |
 | `KLAAYGUARD_COLLECTION_INTERVAL_SECONDS` | `86400` | Wall-clock time between two reports. Sleep does not stretch it |
 | `KLAAYGUARD_COLLECTION_RETRY_SECONDS` | `900` | Wait before a new try after a failed report, and first wait of the signed-out tries |
 | `KLAAYGUARD_UPDATE_INTERVAL_SECONDS` | `21600` | Update check interval (macOS, Windows, Linux AppImage; `.deb` and `.rpm` update through the package repository) |
@@ -501,12 +501,13 @@ that.
 
 ## Error monitoring
 
-The Rust process reports crashes and lifecycle events to Sentry when the
-`VITE_SENTRY_DSN` environment variable is set at process start.
+The Rust process reports crashes and lifecycle events to GlitchTip project 3
+(Klaayguard). The staging and production release builds bake in a DSN on the
+public intake host `logging.klaay.dev` or `logging.klaay.com`. A
+`VITE_SENTRY_DSN` set at process start overrides it. Every error is sent
+(`sample_rate` 1) and one in ten traces (`traces_sample_rate` 0.1).
 `send_default_pii` is off: crash telemetry carries no user data and no
-collected osquery data. Note: released builds currently start without a DSN,
-so Sentry is off in production — see the note in
-[docs/SENTRY_SETUP.md](docs/SENTRY_SETUP.md).
+collected osquery data. See [docs/SENTRY_SETUP.md](docs/SENTRY_SETUP.md).
 
 ## Logs
 
