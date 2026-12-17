@@ -40,6 +40,33 @@ mod tests {
     }
 }
 
+/// The GlitchTip client options of every build.
+///
+/// `ClientOptions` is `#[non_exhaustive]`, so it is built with its setters
+/// rather than a struct literal.
+fn sentry_options(environment: Option<String>) -> sentry::ClientOptions {
+    let options = sentry::ClientOptions::new()
+        .maybe_release(sentry::release_name!())
+        // Do not attach client IP / user identifiers by default. This agent runs on
+        // employee endpoints; crash telemetry should not carry PII unless we make a
+        // deliberate, documented decision to collect a specific field.
+        .send_default_pii(false)
+        .attach_stacktrace(true)
+        // The `contexts` integration puts the machine's host name in every event
+        // unless a server name is set. A host name names a person's device.
+        .server_name("klaayguard")
+        // An error text can hold a path in the user's home folder, which names
+        // the user. This filter runs on every event, whoever built it.
+        .before_send(klaay_guard_lib::event_scrub::hide_home_in_event)
+        // Send every error and a tenth of the traces (PROD-8114).
+        .sample_rate(1.0)
+        .traces_sample_rate(0.1);
+    match environment {
+        Some(environment) => options.environment(environment),
+        None => options,
+    }
+}
+
 fn main() {
     // Early panic hook: write to the platform log directory before Tauri and
     // its logger exist. Uses the same directory as tauri-plugin-log, so one
@@ -52,23 +79,11 @@ fn main() {
     // Runtime env first, then the compile-time default from build.rs. Released
     // builds run under launchd without these variables, so without the baked-in
     // fallback Sentry never activates in production.
-    //
-    // `ClientOptions` is `#[non_exhaustive]`, so it is built with its setters
-    // rather than a struct literal.
-    let options = sentry::ClientOptions::new()
-        .maybe_release(sentry::release_name!())
-        // Do not attach client IP / user identifiers by default. This agent runs on
-        // employee endpoints; crash telemetry should not carry PII unless we make a
-        // deliberate, documented decision to collect a specific field.
-        .send_default_pii(false)
-        .attach_stacktrace(true);
-    let options = match std::env::var("KLAAY_ENV")
-        .ok()
-        .or_else(|| option_env!("APP_DEFAULT_KLAAY_ENV").map(|s| s.to_string()))
-    {
-        Some(environment) => options.environment(environment),
-        None => options,
-    };
+    let options = sentry_options(
+        std::env::var("KLAAY_ENV")
+            .ok()
+            .or_else(|| option_env!("APP_DEFAULT_KLAAY_ENV").map(|s| s.to_string())),
+    );
     let _guard = sentry::init((
         std::env::var("VITE_SENTRY_DSN")
             .ok()
@@ -152,4 +167,70 @@ fn main() {
     klaay_guard_lib::append_early_log("[startup] KlaayGuard launching...");
 
     klaay_guard_lib::run()
+}
+
+#[cfg(test)]
+mod sentry_options_tests {
+    use super::sentry_options;
+
+    #[test]
+    fn sends_every_event_and_a_tenth_of_the_traces() {
+        let options = sentry_options(Some("staging".to_string()));
+        assert_eq!(
+            format!("{:?}", options.event_sampling_strategy),
+            "FixedRate(1.0)"
+        );
+        assert_eq!(
+            format!("{:?}", options.traces_sampling_strategy),
+            "FixedRate(0.1)"
+        );
+    }
+
+    #[test]
+    fn names_no_device() {
+        let options = sentry_options(None);
+        assert_eq!(options.server_name.as_deref(), Some("klaayguard"));
+    }
+
+    // A path in an error text names the user: /Users/<name> on macOS,
+    // C:\Users\<name> on Windows, /home/<name> on Linux.
+    #[test]
+    fn no_sent_event_holds_the_home_folder() {
+        let home = dirs::home_dir().expect("a home folder");
+        let escaped_home = serde_json::to_string(&home.to_string_lossy().to_string()).unwrap();
+        let escaped_home = escaped_home.trim_matches('"');
+        let lock = home.join("Library").join("com.klaay.app").join("lock");
+        let events = sentry::test::with_captured_events_options(
+            || {
+                sentry::add_breadcrumb(sentry::Breadcrumb {
+                    message: Some(format!("osquery_query_skipped: {}", lock.display())),
+                    data: [("stderr".to_string(), format!("{lock:?}: denied").into())].into(),
+                    ..Default::default()
+                });
+                sentry::capture_message(
+                    &format!("single_instance_lock_unavailable: {lock:?}: denied"),
+                    sentry::Level::Error,
+                );
+            },
+            sentry_options(Some("staging".to_string())),
+        );
+        assert_eq!(events.len(), 1);
+        let sent = serde_json::to_string(&events[0]).unwrap();
+        assert!(
+            !sent.contains(escaped_home),
+            "event holds the home folder: {sent}"
+        );
+        let message = events[0].message.as_deref().unwrap_or_default();
+        assert!(
+            message.starts_with("single_instance_lock_unavailable: \"~"),
+            "the path starts with ~: {message}"
+        );
+    }
+
+    #[test]
+    fn keeps_personal_data_off_and_names_the_environment() {
+        let options = sentry_options(Some("production".to_string()));
+        assert!(!options.send_default_pii);
+        assert_eq!(options.environment.as_deref(), Some("production"));
+    }
 }

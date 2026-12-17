@@ -111,6 +111,9 @@ windows-sys = { version = "0.61", features = [
 # run in a unit test instead of only in a running app. The feature reaches the
 # test profile alone: `cargo build` never enables it.
 tauri = { version = "2", features = ["test"] }
+# The `test` feature gives `sentry::test::with_captured_events_options`, which
+# runs the real client options and returns the events the transport would send.
+sentry = { version = "0.49.3", default-features = false, features = ["test"] }
 
 # Enable all Tauri features needed for each platform
 [features]

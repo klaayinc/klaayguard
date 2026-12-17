@@ -42,10 +42,12 @@ jobs:
             name_suffix: _staging
             api_url: "https://api.klaay.dev"
             frontend_url: "https://app.klaay.dev"
+            sentry_dsn: "https://305aef7a39e643bbb80c062476ce5e43@logging.klaay.dev/3"
           - build: production
             name_suffix: ""
             api_url: "https://api.klaay.com"
             frontend_url: "https://app.klaay.com"
+            sentry_dsn: "https://305aef7a39e643bbb80c062476ce5e43@logging.klaay.com/3"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -116,7 +118,7 @@ jobs:
           KLAAY_ENV: ${{ matrix.build }}
           VITE_API_BASE_URL: ${{ matrix.api_url }}
           VITE_FRONTEND_URL: ${{ matrix.frontend_url }}
-          VITE_SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
+          VITE_SENTRY_DSN: ${{ matrix.sentry_dsn }}
         run: cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis
 
       # --- Signing (gated) --------------------------------------------------

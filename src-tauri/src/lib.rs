@@ -13,6 +13,7 @@
 //! - Background operation ensures continuous monitoring
 //! - System tray provides controlled access to app functionality
 
+pub mod event_scrub;
 mod keychain;
 mod sign_in;
 #[cfg(test)]
