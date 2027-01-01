@@ -2267,13 +2267,15 @@ fn power_states() -> (Option<bool>, Option<bool>, Option<bool>) {
     use windows_sys::Win32::System::Power::{GetPwrCapabilities, SYSTEM_POWER_CAPABILITIES};
     let mut caps: SYSTEM_POWER_CAPABILITIES = unsafe { std::mem::zeroed() };
     // SAFETY: the pointer is to a live, fully initialised local.
-    if !unsafe { GetPwrCapabilities(&mut caps) } {
+    // The call and the struct's flags are Win32 BOOLEANs: windows-sys 0.101
+    // types them as u8, where any non-zero byte means true.
+    if unsafe { GetPwrCapabilities(&mut caps) } == 0 {
         return (None, None, None);
     }
     (
-        Some(caps.SystemS1 || caps.SystemS2 || caps.SystemS3),
-        Some(caps.SystemS4),
-        Some(caps.AoAc),
+        Some(caps.SystemS1 != 0 || caps.SystemS2 != 0 || caps.SystemS3 != 0),
+        Some(caps.SystemS4 != 0),
+        Some(caps.AoAc != 0),
     )
 }
 
