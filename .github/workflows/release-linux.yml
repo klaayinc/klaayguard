@@ -47,7 +47,7 @@ jobs:
       # Prebuilt binary, as ci.yml does. cargo install compiles the CLI for
       # 3-10 minutes on every run.
       - name: install tauri-cli
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: tauri-cli@2.11.4
 
