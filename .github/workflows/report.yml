@@ -1,0 +1,51 @@
+# Jira moves the tickets of a published release to Live from this report.
+# It has its own workflow, because a newer push cancels a running "publish" run.
+name: report release
+
+on:
+  workflow_run:
+    workflows: [publish]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: report-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  deployments: write
+  pull-requests: read
+
+jobs:
+  report:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - id: kiln
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: "4227247"
+          private-key: ${{ secrets.KLAAY_CLAUDE_BOT_PRIVATE_KEY }}
+          owner: klaayinc
+          repositories: kiln
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: klaayinc/kiln
+          token: ${{ steps.kiln.outputs.token }}
+          path: .kiln
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Report the release to Jira
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          RELEASED: ${{ github.event.workflow_run.head_sha }}
+        run: bash .kiln/.github/scripts/deploy/report-release.sh klaayguard-production "$RELEASED"
